@@ -1,0 +1,11 @@
+let env.core.num.(u32)
+let env.core.option.(option, some)
+let env.core.proof.(refine)
+
+// No guard at all.
+let limit : u32 := 1000
+
+let within := refine u32 (| n -> n ≤ limit)
+
+let grow : within -> u32 -> option within :=
+  | used size -> some (used + size)

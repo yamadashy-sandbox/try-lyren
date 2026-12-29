@@ -1,0 +1,12 @@
+let env.core.num.(u32)
+let env.core.option.(none, option, some)
+let env.core.proof.(refine)
+
+// Operands below 2^31 have a sum that fits.
+let step := refine (u32, u32, u32) (
+  | (limit, used, size) -> (used ≤ limit) ∧ (size ≤ limit - used)
+)
+
+let enter : u32 -> u32 -> u32 -> option step :=
+  | limit used size when used ≤ limit ∧ limit < 2147483648 ∧ size < 2147483648 ∧ used + size ≤ limit -> some (limit, used, size)
+  | _ _ _ -> none

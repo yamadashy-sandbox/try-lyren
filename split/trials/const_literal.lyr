@@ -1,0 +1,10 @@
+let env.core.num.(u32)
+let env.core.proof.(refine)
+
+// A literal past the limit.
+let limit : u32 := 1000
+
+let within := refine u32 (| n -> n ≤ limit)
+
+let past : () -> within :=
+  | () -> 1001

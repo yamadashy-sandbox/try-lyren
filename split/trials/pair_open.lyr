@@ -1,0 +1,9 @@
+let env.core.num.(u32)
+let env.core.option.(option, some)
+let env.core.proof.(refine)
+
+// No guard.
+let room := refine (u32, u32) (| (limit, used) -> used ≤ limit)
+
+let grow : room -> u32 -> option room :=
+  | (limit, used) size -> some (limit, used + size)

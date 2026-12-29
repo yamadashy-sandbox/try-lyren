@@ -1,0 +1,5 @@
+argument 0 = some "12"
+argument 1 = some "f"
+pour_file "f" = ok (bytes "ab\ncd\n")
+give_text 1 "-- 6 bytes\n" = ok ()
+give_bytes 1 (bytes "ab\ncd\n") = ok ()

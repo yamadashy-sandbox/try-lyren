@@ -1,0 +1,8 @@
+let env.core.num.(u32)
+let env.core.proof.(refine)
+
+// A type with a run-time number as its parameter.
+let within := | (limit : u32) -> refine u32 (| n -> n ≤ limit)
+
+let whole : (limit : u32) -> within limit :=
+  | limit -> limit

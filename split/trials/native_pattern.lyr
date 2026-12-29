@@ -1,0 +1,12 @@
+// Accepted by check and by the evaluator, but N38 in a native build.
+// native_let.lyr opens the same range with a let and builds.
+let env.core.num.(u32)
+let env.core.proof.(refine)
+
+let part := refine (u32, u32, u32) (| (a, b, c) -> (b ≤ c) ∧ (c - b ≤ a))
+let fresh : u32 -> part :=
+  | n -> (n, 0, 0)
+let size : part -> u32 :=
+  | (x, y, z) -> x + z - y
+let main :=
+  | () -> size (fresh 9)

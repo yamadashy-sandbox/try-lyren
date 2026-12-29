@@ -1,0 +1,15 @@
+// A number that a pattern takes out of a result: not even 0 ≤ limit is proved.
+let env.core.effect.(diverge)
+let env.core.num.(u32)
+let env.core.option.(none, option, some)
+let env.core.proof.(refine)
+let env.core.result.(err, ok)
+let env.core.text.(str)
+let env.std.num.u32
+
+let room := refine (u32, u32) (| (limit, used) -> used ≤ limit)
+
+let first : str -> option room / diverge :=
+  | digits -> match u32.parse digits with
+    | ok limit -> some (limit, 0)
+    | err _    -> none

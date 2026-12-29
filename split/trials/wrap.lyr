@@ -1,0 +1,18 @@
+// The guard of const_sum lets a sum through that has wrapped.
+let env.core.num.(u32)
+let env.core.option.(none, option, some)
+let env.core.proof.(refine)
+let env.std.io.(println)
+
+let limit : u32 := 1000
+
+let within := refine u32 (| n -> n ≤ limit)
+
+let grow : within -> u32 -> option within :=
+  | used size when used + size ≤ limit -> some (used + size)
+  | _ _ -> none
+
+let main :=
+  | () -> match grow 1000 4294967295 with
+    | some n -> println "accepted as ${n} bytes"
+    | none   -> println "refused"

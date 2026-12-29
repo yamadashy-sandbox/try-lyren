@@ -1,0 +1,18 @@
+// The same number as an input of a function.
+let env.core.effect.(diverge)
+let env.core.num.(u32)
+let env.core.option.(none, option, some)
+let env.core.proof.(refine)
+let env.core.result.(err, ok)
+let env.core.text.(str)
+let env.std.num.u32
+
+let room := refine (u32, u32) (| (limit, used) -> used ≤ limit)
+
+let first : str -> option room / diverge :=
+  | digits -> match u32.parse digits with
+    | ok limit -> some (fresh limit)
+    | err _    -> none
+
+let fresh : u32 -> room :=
+  | limit -> (limit, 0)

@@ -1,0 +1,10 @@
+let env.core.num.(u32)
+let env.core.proof.(refine)
+
+// A condition over a local.
+let whole : u32 -> u32 :=
+  | limit -> (
+    let within := refine u32 (| n -> n ≤ limit);
+    let n : within := limit;
+    n
+  )

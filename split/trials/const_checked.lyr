@@ -1,0 +1,14 @@
+let env.core.arith.(checked)
+let env.core.num.(u32)
+let env.core.option.(none, option, some)
+let env.core.proof.(refine)
+
+// checked.add answers none where the sum would wrap.
+let limit : u32 := 1000
+
+let within := refine u32 (| n -> n ≤ limit)
+
+let grow : within -> u32 -> option within :=
+  | used size -> match checked.add used size with
+    | some n when n ≤ limit -> some n
+    | _                     -> none

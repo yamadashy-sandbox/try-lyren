@@ -1,0 +1,103 @@
+// split LIMIT FILE groups the lines of a file into parts of at most LIMIT bytes.
+// A part is a range of the file, so its size is the length of what is printed. The
+// limit comes from the command line and stands in the range beside the two ends.
+let env.core.array.(slice, vec)
+let env.core.bool.(false, true)
+let env.core.effect.(diverge, fail, state)
+let env.core.failure.(oom)
+let env.core.mem.(alloc, arena, mut)
+let env.core.num.(u32)
+let env.core.option.(some)
+let env.core.proof.(refine)
+let env.core.result.(err, ok)
+let env.core.text.(bytes, string)
+let env.std.(
+  fs, host.(argument, exit, failure, print, reason, success, warn, write_output),
+  num.u32, text,
+)
+
+// The limit, where the part starts and where it stops.
+let part := refine (u32, u32, u32) (
+  | (limit, start, stop) -> (start ≤ stop) ∧ (stop - start ≤ limit)
+)
+
+// One line that no part has room for.
+let long := refine (u32, u32, u32) (
+  | (limit, start, stop) -> (start ≤ stop) ∧ (limit < stop - start)
+)
+
+let main : () -> exit / alloc, fail oom, fs.read, io, state, diverge :=
+  | () -> match (argument 0, argument 1) with
+    | (some digits, some file) -> (
+      match u32.parse (string.view digits) with
+        | err _    -> (warn "${digits} is no limit"; failure 2)
+        | ok limit -> (
+          let room := arena 4294967295;
+          let data := mut (vec.empty_in room ());
+          match fs.read_into file data with
+            | err cause -> (warn "${file}: ${reason cause}"; failure 1)
+            | ok _      -> parted (vec.view data) 0 (fresh limit)
+        )
+    )
+    | _ -> (warn "usage: split LIMIT FILE"; failure 2)
+
+// The prover knows that an input is not below 0. Of a number that a pattern takes out of
+// a result it does not know even that, so (limit, 0, 0) in main stays open.
+let fresh : u32 -> part :=
+  | limit -> (limit, 0, 0)
+
+// Native code refuses a clause that opens a refined product, so each function here
+// opens its range with a let.
+//
+// Take one more line into the part, or print the part and start another one. bad
+// counts the lines that are too long.
+let parted : bytes -> u32 -> part -> exit / io, diverge :=
+  | data bad range -> (
+    let (limit, start, stop) := range;
+    match line_end data stop with
+      | next when next ≤ stop -> (
+        emit data (limit, start, stop);
+        match bad with
+          | 0 -> success
+          | n -> (warn "${n} lines are longer than ${limit} bytes"; failure 1)
+      )
+      | next when start ≤ next ->
+        parted data bad (limit, start, next)
+      | next when start < stop -> (
+        emit data (limit, start, stop);
+        parted data bad (limit, stop, stop)
+      )
+      | next when start ≤ next -> (
+        too_long (limit, start, next);
+        parted data (bad + 1) (limit, next, next)
+      )
+      | _ -> failure 3
+  )
+
+let emit : bytes -> part -> () / io :=
+  | data range -> (
+    let (_, start, stop) := range;
+    match start < stop ∧ stop ≤ slice.len data with
+      | true -> (
+        let _ := print "-- ${stop - start} bytes\n";
+        let _ := write_output data[start..stop];
+        ()
+      )
+      | false -> ()
+  )
+
+let too_long : long -> () / io :=
+  | range -> (
+    let (limit, start, stop) := range;
+    let size := stop - start;
+    warn "the line at byte ${start} has ${size} bytes, ${size - limit} too many"
+  )
+
+// The index behind the line that starts at a byte.
+let line_end : bytes -> u32 -> u32 / diverge :=
+  | data at when at < slice.len data -> (
+    match data[at] with
+      | 10 -> at + 1
+      | _  -> line_end data (at + 1)
+  )
+  | _ at -> at

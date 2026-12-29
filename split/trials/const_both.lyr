@@ -1,0 +1,12 @@
+let env.core.num.(u32)
+let env.core.option.(none, option, some)
+let env.core.proof.(refine)
+
+// Both numbers are small, so their sum cannot wrap.
+let limit : u32 := 1000
+
+let within := refine u32 (| n -> n ≤ limit)
+
+let grow : within -> u32 -> option within :=
+  | used size when size ≤ limit ∧ used + size ≤ limit -> some (used + size)
+  | _ _ -> none
