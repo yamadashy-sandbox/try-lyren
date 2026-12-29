@@ -1,0 +1,59 @@
+// dry_run [--apply] DIR puts "old-" in front of the name of each .log file of a
+// directory. `tidy` asks for each move, and the handler around it decides whether
+// that prints a line or renames the file.
+let env.core.effect.(log)
+let env.core.mem.(ref)
+let env.core.num.(u32)
+let env.core.option.(none, some)
+let env.core.result.(err, ok, result)
+let env.core.text.(str, string)
+let env.std.(
+  fs, fs.path, host.(argument, exit, failure, io_error, reason, success, warn),
+  io.(println), text,
+)
+
+// An operation of this program: the paths from and to.
+let move : string -> string -> result () io_error / move
+
+let planned : (() -> a / (move, e)) -> a / (log, e) :=
+  | (move from to k) -> (
+    println "would move ${from} -> ${to}";
+    k (ok ())
+  )
+  | x -> x
+
+let applied : (() -> a / (move, e)) -> a / (fs.write, log, e) :=
+  | (move from to k) -> (
+    println "move ${from} -> ${to}";
+    let done := fs.rename from to;
+    k done
+  )
+  | x -> x
+
+// The row has no fs.write, so only a handler can change the disk. The answer is how
+// many moves failed.
+let tidy : ref string -> result u32 io_error / fs.read, move :=
+  | dir -> match fs.read_dir dir with
+    | err cause -> err cause
+    | ok found  -> ok (fs.entries (one dir) 0 found)
+
+let one : ref string -> u32 -> fs.file_type -> str -> u32 / move :=
+  | dir failed fs.file name when text.ends ".log" name ∧ !(text.starts "old-" name) -> (
+    let front := string.view dir;
+    let after := "old-${name}";
+    match move (path.join name front) (path.join (string.view after) front) with
+      | ok _  -> failed
+      | err _ -> failed + 1
+  )
+  | _ failed _ _ -> failed
+
+let main : () -> exit / fs.read, fs.write, io, log :=
+  | () -> match (argument 0, argument 1) with
+    | (some "--apply", some dir) -> ended (with applied (tidy dir))
+    | (some dir, none)           -> ended (with planned (tidy dir))
+    | _                          -> (warn "usage: dry_run [--apply] DIR"; failure 2)
+
+let ended : result u32 io_error -> exit / io :=
+  | (ok 0)      -> success
+  | (ok n)      -> (warn "${n} moves failed"; failure 1)
+  | (err cause) -> (warn (reason cause); failure 1)

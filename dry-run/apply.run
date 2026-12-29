@@ -1,0 +1,4 @@
+argument 0 = some "--apply"
+argument 1 = some "logs"
+take_names "logs" = ok "fa.log\0fnote.txt\0"
+move_path "logs/a.log" "logs/old-a.log" = ok ()

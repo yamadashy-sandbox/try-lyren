@@ -1,0 +1,3 @@
+argument 0 = some "logs"
+argument 1 = none
+take_names "logs" = ok "fa.log\0fnote.txt\0"

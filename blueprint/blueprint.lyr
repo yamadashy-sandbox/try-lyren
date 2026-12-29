@@ -1,0 +1,65 @@
+// blueprint FILE counts the entities of a Factorio blueprint string by name.
+// The string is a version digit and then the base64 of JSON packed with zlib.
+let env.core.array.(vec)
+let env.core.effect.(attempt, diverge, fail, log)
+let env.core.failure.(oom)
+let env.core.mem.(alloc, arena, mut, ref)
+let env.core.num.(u32)
+let env.core.option.(none, some)
+let env.core.result.(err, ok, result)
+let env.core.text.(str, string)
+let env.std.(
+  cmp, compress.deflate, compress.zlib, encoding.base64, encoding.json,
+  encoding.json.(items, json), fs, host.(argument, exit, failure, reason, success, warn),
+  io.(println), list, map, map.(map), text,
+)
+
+// The most bytes of JSON that the program is ready to take.
+let limit : u32 := 64000000
+
+let main :=
+  | () -> match argument 0 with
+    | none      -> (warn "usage: blueprint FILE"; failure 2)
+    | some file -> match fs.read_to_string file with
+      | err cause -> (warn "${file}: ${reason cause}"; failure 1)
+      | ok source -> match counted (text.trim (string.view source)) with
+        | err why    -> (warn "${file}: ${why}"; failure 1)
+        | ok entries -> (map.look shown () entries; success)
+
+let shown : () -> ref string -> ref u32 -> () / log :=
+  | () name n -> println "${n}\t${name}"
+
+let counted : str -> result (map string u32) string / alloc, fail oom, diverge :=
+  | source -> match text.drop_start "0" source with
+    | none       -> err "the version is not 0"
+    | some signs -> match unpacked signs with
+      | err why   -> err why
+      | ok source -> match with (attempt json.problem) (json.parse (string.view source)) with
+        | err why -> err "the JSON ${json.message why}"
+        | ok page -> match json.find "/blueprint/entities" page with
+          | some (items xs) -> ok (list.look add (map.empty ()) xs)
+          | _               -> err "there is no list of entities"
+
+let unpacked : str -> result string string / alloc, fail oom, diverge :=
+  | signs -> (
+    let room   := arena 4294967295;
+    let packed := mut (vec.empty_in room ());
+    let plain  := mut (vec.empty_in room ());
+    match with (attempt base64.problem) (base64.into base64.standard packed signs) with
+      | err why -> err "the base64 ${base64.message why}"
+      | ok ()   -> match with (
+        attempt deflate.flaw
+      ) (zlib.into limit plain (vec.view packed)) with
+        | err why -> err "${deflate.explain why}"
+        | ok ()   -> match str.from_utf8 (vec.view plain) with
+          | err at    -> err "the JSON is no UTF-8 from byte ${at} on"
+          | ok source -> ok "${source}"
+  )
+
+let add : map string u32 -> ref json -> map string u32 / alloc, fail oom :=
+  | made entity -> match json.member "name" entity with
+    | some (json.text name) -> map.update by_name (| n -> n + 1) 0 "${name}" made
+    | _                     -> made
+
+let by_name : ref string -> ref string -> cmp.ordering :=
+  | x y -> cmp.texts (string.view x) (string.view y)

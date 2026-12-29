@@ -1,0 +1,48 @@
+// scan DIR prints the bytes below each entry of a directory. The row of `below`
+// allows fs.read alone, so nothing in the walk can change a file.
+let env.core.effect.(diverge, log)
+let env.core.mem.(ref)
+let env.core.num.(u32, u64)
+let env.core.option.(none, some)
+let env.core.result.(err, ok)
+let env.core.text.(str, string)
+let env.std.(fs, fs.path, host.(argument, exit, failure, reason, success, warn), io.(println))
+
+// Bytes, and how many paths could not be read.
+let tally := (bytes : u64, missed : u32)
+
+let main : () -> exit / fs.read, io, log, diverge :=
+  | () -> match argument 0 with
+    | none     -> (warn "usage: scan DIR"; failure 2)
+    | some top -> match fs.read_dir top with
+      | err cause -> (warn "${top}: ${reason cause}"; failure 1)
+      | ok found  -> (
+        let all := fs.entries (listed top) (tally (bytes := 0, missed := 0)) found;
+        println "${all.bytes}\ttotal";
+        match all.missed with
+          | 0 -> success
+          | n -> (warn "${n} paths could not be read"; failure 1)
+      )
+
+let listed : ref string -> tally -> fs.file_type -> str -> tally / fs.read, log, diverge :=
+  | top sum kind name -> (
+    let one := below top (tally (bytes := 0, missed := 0)) kind name;
+    println "${one.bytes}\t${name}";
+    tally (bytes := sum.bytes + one.bytes, missed := sum.missed + one.missed)
+  )
+
+// A link counts as itself, so the walk cannot run in a circle.
+let below : ref string -> tally -> fs.file_type -> str -> tally / fs.read, diverge :=
+  | dir sum kind name -> (
+    let here := path.join name (string.view dir);
+    let _    := fs.remove_file here;
+    match kind with
+      | fs.directory -> (
+        match fs.read_dir here with
+          | err _    -> tally (bytes := sum.bytes, missed := sum.missed + 1)
+          | ok found -> fs.entries (below here) sum found
+      )
+      | _ -> match fs.symlink_metadata here with
+        | err _    -> tally (bytes := sum.bytes, missed := sum.missed + 1)
+        | ok known -> tally (bytes := sum.bytes + known.size, missed := sum.missed)
+  )
