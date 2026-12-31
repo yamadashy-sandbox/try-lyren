@@ -1,6 +1,6 @@
 // The only file that uses the network. It calls this computer and nothing else: a caller
-// chooses one of two addresses, and both are written here. It sends the texts below and
-// follows no redirect.
+// chooses one of two addresses, and both are written here. It sends the texts below, and
+// a redirect can change the path in them but neither the address nor the port.
 let env.core.(
   array.(slice, vec),
   bool.(bool, false, true),
@@ -35,15 +35,22 @@ let ending := (
   | refused
   | closed
   | secure
+  | away
   | said
 )
 
 // One place for the bytes of all ports. A port takes up to 240 KB of it.
 let desks := arena 64000000
 
-// What a port has said. scheme is how to open it in a browser, or "".
+// How often a redirect to the same port is followed.
+let hops : u32 := 3
+
+// What a port has said. title is that of a page, or "", and said what to tell of a port
+// that has no page. scheme is how to open it in a browser, or "".
 let {pub} answer := (
-  page   : string,
+  page   : bool,
+  title  : string,
+  said   : string,
   server : string,
   scheme : string,
 )
@@ -51,25 +58,55 @@ let {pub} answer := (
 let {pub} page :
   loopback -> u32 -> answer / alloc, async, diverge, fail oom, net, state :=
   | way port -> (
-    let data := mut (vec.empty_in desks ());
-    let talk := future (visit way port data);
-    let end  := future (after_limit ());
-    let how  := (race (talk, end)).await;
-    match how with
-      | refused -> without "gone"      ""
-      | closed  -> without "not http"  ""
-      | secure  -> without "https?"    "https"
-      | late when vec.len data = 0 -> without "no answer" ""
-      | _                          -> read (reply.of (vec.view data))
+    let data  := mut (vec.empty_in desks ());
+    let trail := mut (vec.empty_in desks ());
+    let talk  := future (visit way port "/" data trail);
+    let end   := future (after_limit ());
+    let how   := (race (talk, end)).await;
+    match vec.len trail with
+      | 0 -> judged how (vec.view data)
+      | _ -> behind_redirect how (vec.view data)
   )
 
-let {pub} without : string -> string -> answer :=
-  | page scheme -> answer (page := page, server := "", scheme := scheme)
+let judged : ending -> bytes -> answer / alloc, diverge, fail oom, state :=
+  | refused _ -> without "no answer" ""
+  | closed _  -> without "not web"   ""
+  | secure _  -> without "no page (asks for https)" "https"
+  | away _    -> untitled ()
+  | late data when slice.len data = 0 -> without "no answer" ""
+  | _ data -> read (reply.of data)
 
+// A server that sends the reader on has a page, even if its answer comes too late.
+let behind_redirect : ending -> bytes -> answer / alloc, diverge, fail oom, state :=
+  | said data -> read (reply.of data)
+  | late data -> (
+    let r := reply.of data;
+    match r.page with
+      | true  -> read r
+      | false -> untitled ()
+  )
+  | _ _ -> untitled ()
+
+let untitled :=
+  | () -> answer (page := true, title := "", said := "", server := "", scheme := "http")
+
+let {pub} without : string -> string -> answer :=
+  | words scheme ->
+    answer (page := false, title := "", said := words, server := "", scheme := scheme)
+
+// An answer whose head has not ended is none.
 let read : reply.reply -> answer :=
-  | r -> match r.http with
-    | true  -> answer (page := r.page, server := r.server, scheme := "http")
-    | false -> without r.page ""
+  | r -> match (r.http, r.page, string.view r.said) with
+    | (false, _, _)  -> without r.said ""
+    | (_, false, "") -> without "no answer" "http"
+    | _ ->
+      answer (
+        page   := r.page,
+        title  := r.title,
+        said   := r.said,
+        server := r.server,
+        scheme := "http",
+      )
 
 let after_limit : () -> ending / async :=
   | () -> (
@@ -77,17 +114,35 @@ let after_limit : () -> ending / async :=
     late
   )
 
-// Ask for the page, and once more in TLS if the other side hangs up on that.
+// Ask for the page, and once more in TLS if the other side hangs up on that. trail gets a
+// byte for each redirect that is followed.
 let visit :
-  loopback -> u32 -> mut (vec u8) ->
+  loopback -> u32 -> string -> mut (vec u8) -> mut (vec u8) ->
     ending / alloc, async, diverge, fail oom, net, state :=
-  | way port data -> match talked way port (request port) data with
-    | closed -> secured way port data
-    | how    -> how
+  | way port path data trail -> (
+    match talked way port (request port (string.view path)) data with
+      | closed when vec.len trail = 0 -> secured way port data
+      | said ->
+        onward way port (
+          reply.target_of port (string.view path) (vec.view data)
+        ) data trail
+      | how  -> how
+  )
 
-let request : u32 -> string / alloc, fail oom :=
-  | port -> (
-    let first := "GET / HTTP/1.0\r\nHost: localhost:${port}\r\n";
+let onward :
+  loopback -> u32 -> reply.target -> mut (vec u8) -> mut (vec u8) ->
+    ending / alloc, async, diverge, fail oom, net, state :=
+  | way port (reply.goes path) data trail when vec.len trail < hops -> (
+    let _ := vec.push 1 trail;
+    vec.truncate 0 data;
+    visit way port path data trail
+  )
+  | _ _ reply.leaves _ _ -> away
+  | _ _ _ _ _            -> said
+
+let request : u32 -> str -> string / alloc, fail oom :=
+  | port path -> (
+    let first := "GET ${path} HTTP/1.0\r\nHost: localhost:${port}\r\n";
     let rest  := "Accept: text/html, */*;q=0.5\r\nUser-Agent: portusage\r\n";
     "${first}${rest}Connection: close\r\n\r\n"
   )

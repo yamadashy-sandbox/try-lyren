@@ -18,7 +18,7 @@ let title_of : bytes -> string / alloc, async, diverge, fail oom, state :=
 
 let called :=
   | () -> match ask.page ask.four 80 with
-    | ask.answer (page := page, server := _, scheme := _) -> page
+    | ask.answer (page := _, title := title, said := _, server := _, scheme := _) -> title
 
 let main :=
   | () -> println (title_of (bytes "<p>hello</p>"))

@@ -1,5 +1,5 @@
 // Reads what ps prints. A command line can hold a password or a token, so of each one
-// only two things leave this file: the name of a file that is there, and the word behind
+// only two things leave this file: the path of a file that is there, and the word behind
 // --name. The records below have no field for anything else of it.
 let env.core.(
   array.(slice, vec),
@@ -15,12 +15,19 @@ let env.core.(
 let env.std.(fs, fs.path, list, list.(cons, list, nil), num.u32, text, text.ascii, vec)
 let env.(label, lsof)
 
+// what is the script with its --name, or the program. name is short: the script without
+// its ending, or the folder that tells it from others of its kind. script and file are the
+// name and the path of the script, and called is the value of --name, each "" without one.
 let {pub} process := (
   pid     : u32,
   parent  : u32,
   age     : u32,
   started : string,
   what    : string,
+  name    : string,
+  script  : string,
+  file    : string,
+  called  : string,
   runtime : bool,
   app     : bool,
   folder  : string,
@@ -85,12 +92,17 @@ let made :
         |> path.name
         |> text.trim_start;
     let what := label.clean (text.drop_start "-" name |> or_text name);
+    let name := "${what}";
     process (
       pid     := pid,
       parent  := parent,
       age     := age,
       started := "${started}",
       what    := what,
+      name    := name,
+      script  := "",
+      file    := "",
+      called  := "",
       runtime := false,
       app     := false,
       folder  := "",
@@ -99,15 +111,25 @@ let made :
   | pid parent age started command (cons (p, _)) when p.pid = pid -> (
     let folder  := string.view p.folder;
     let runtime := is_runtime (string.view p.name);
-    let (what, app) := match runtime with
-      | true  -> (script (string.view p.name) folder command, false)
+    let ran     := match runtime with
+      | true  -> script folder command
+      | false -> nothing ();
+    let (own, app) := match runtime with
+      | true  -> ("${p.name}", false)
       | false -> named (string.view p.name) (app_of folder command);
+    let own    := label.clean (string.view own);
+    let script := label.clean (path.name (string.view ran.file));
+    let called := label.clean (string.view ran.called);
     process (
       pid     := pid,
       parent  := parent,
       age     := age,
       started := "${started}",
-      what    := label.clean (string.view what),
+      what    := whole (string.view own) (string.view script) (string.view called),
+      name    := short (string.view own) (string.view ran.file),
+      script  := script,
+      file    := ran.file,
+      called  := called,
       runtime := runtime,
       app     := app,
       folder  := "${folder}",
@@ -169,30 +191,125 @@ let behind : u32 -> str -> str :=
     | ok rest -> rest
     | err _   -> ""
 
-// What a runtime runs: the name of the script and the word behind --name. Without a
-// script that is a file, or a module of Python, it is the name of the runtime.
-let script : str -> str -> str -> string / alloc, diverge, fail oom, fs.read, state :=
-  | runtime folder command -> (
+// What a runtime runs: the path of the script, or the name of a module of Python, and the
+// word behind --name.
+let ran := (
+  file   : string,
+  called : string,
+)
+
+let nothing :=
+  | () -> ran (file := "", called := "")
+
+let script : str -> str -> ran / alloc, diverge, fail oom, fs.read, state :=
+  | folder command -> (
     let (_, stop) := program_of folder command;
-    script_or runtime folder (behind stop command)
+    script_or folder (behind stop command)
   )
 
-let script_or :
-  str -> str -> str -> string / alloc, diverge, fail oom, fs.read, state :=
-  | runtime folder arguments -> (
-    match script_in folder arguments with
-      | none -> "${runtime}"
-      | some (found, left) -> match name_in (last left arguments) with
-        | ""   -> found
-        | name -> "${found} ${name}"
+let script_or : str -> str -> ran / alloc, diverge, fail oom, fs.read, state :=
+  | folder arguments -> match script_in folder arguments with
+    | none -> nothing ()
+    | some (found, left) -> (
+      let called := name_in (last left arguments);
+      ran (file := found, called := "${called}")
+    )
+
+let whole : str -> str -> str -> string / alloc, fail oom :=
+  | own "" _        -> "${own}"
+  | _ script ""     -> "${script}"
+  | _ script called -> "${script} ${called}"
+
+// The name of a script without its ending. If many scripts have that name, the folder
+// says more.
+let short : str -> str -> string / alloc, diverge, fail oom, state :=
+  | own "" -> "${own}"
+  | _ file -> (
+    let name := without_ending (path.name file);
+    match is_common name with
+      | false -> label.clean name
+      | true  -> match telling (path.folder file) with
+        | ""     -> label.clean name
+        | folder -> label.clean folder
   )
+
+let without_ending : str -> str / alloc, fail oom :=
+  | name -> match path.ending name with
+    | some last when is_ending last -> path.stem name
+    | _                             -> name
+
+let is_ending : str -> bool :=
+  | word -> match word with
+    | "js"  -> true
+    | "mjs" -> true
+    | "cjs" -> true
+    | "jsx" -> true
+    | "ts"  -> true
+    | "mts" -> true
+    | "cts" -> true
+    | "tsx" -> true
+    | "py"  -> true
+    | "pyw" -> true
+    | "rb"  -> true
+    | "php" -> true
+    | "pl"  -> true
+    | "jar" -> true
+    | "sh"  -> true
+    | "lua" -> true
+    | _     -> false
+
+let is_common : str -> bool / alloc, fail oom :=
+  | name -> (
+    let small := ascii.lower name;
+    says_little (string.view small)
+  )
+
+let says_little : str -> bool :=
+  | word -> match word with
+    | "server"   -> true
+    | "index"    -> true
+    | "main"     -> true
+    | "app"      -> true
+    | "start"    -> true
+    | "dev"      -> true
+    | "cli"      -> true
+    | "run"      -> true
+    | "serve"    -> true
+    | "launch"   -> true
+    | "__main__" -> true
+    | _          -> false
+
+// The nearest folder above a script that is not there for the build alone. That of a
+// person has their name, so it does not count.
+let telling : str -> str / diverge :=
+  | ""     -> ""
+  | "/"    -> ""
+  | folder -> match is_passed (path.name folder) with
+    | true  -> telling (path.folder folder)
+    | false -> match path.folder folder with
+      | "/Users" -> ""
+      | _        -> path.name folder
+
+let is_passed : str -> bool :=
+  | word -> match word with
+    | "."            -> true
+    | ".."           -> true
+    | "src"          -> true
+    | "dist"         -> true
+    | "bin"          -> true
+    | ".bin"         -> true
+    | "lib"          -> true
+    | "build"        -> true
+    | "out"          -> true
+    | "node_modules" -> true
+    | _              -> false
 
 // The bytes at the end of a line, so many of them.
 let last : u32 -> str -> str :=
   | left line when left ≤ str.len line -> behind (str.len line - left) line
   | _ _ -> ""
 
-// The name, and how many bytes of the line stand behind it.
+// The path, and how many bytes of the line stand behind it.
 let script_in :
   str -> str -> option (string, u32) / alloc, diverge, fail oom, fs.read, state :=
   | folder arguments -> (
@@ -210,13 +327,10 @@ let script_in :
       | operand -> (
         let line := text.trim_start arguments;
         match file_at_start folder line with
-          | some (found, stop) -> some (last_name found, str.len (behind stop line))
+          | some (found, stop) -> some (found, str.len (behind stop line))
           | none               -> script_in folder rest
       )
   )
-
-let last_name : string -> string / alloc, fail oom :=
-  | found -> "${path.name (string.view found)}"
 
 let behind_word : str -> str :=
   | line -> match word line with

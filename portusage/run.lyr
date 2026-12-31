@@ -1,7 +1,9 @@
-// The only file that starts programs. It starts three, with words that stand here and
-// not one from outside, and all three only read: lsof, ps and stty. Their output does not
-// leave this file as a text, since that of ps has the command line of every process.
+// The only file that starts programs. It starts four, with words that stand here and not
+// one from outside, and all of them only read: lsof, ps, stty and test. What they print
+// does not leave this file as a text, since ps prints the command line of every process.
+// Of the environment it takes two variables of this program itself: HOME and NO_COLOR.
 let env.core.(
+  bool.(bool, false, true),
   effect.(diverge, fail, state),
   failure.(oom),
   mem.(alloc, ref),
@@ -13,8 +15,8 @@ let env.core.(
 )
 let env.std.(
   host.(
-    command, program, reason, request, request_words, with_argument, with_input_from,
-    with_variable
+    command, program, reason, request, request_words, variable, with_argument,
+    with_input_from, with_variable
   ),
   list.(list),
   num.u32, process, text,
@@ -95,3 +97,24 @@ let {pub} columns : () -> option u32 / alloc, async, fail oom, process :=
       | some (_, digits) -> match u32.parse digits with
         | ok n  -> some n
         | err _ -> none
+
+// Whether the output goes to a terminal and nobody has asked for a plain one. test has
+// the output of this program, and ends with 0 if that is a terminal.
+let {pub} colors : () -> bool / alloc, async, fail oom, process :=
+  | () -> match variable "NO_COLOR" with
+    | ok (some value) when 0 < str.len (string.view value) -> false
+    | _ -> match process.run (shows ()) with
+      | ok 0 -> true
+      | _    -> false
+
+let shows : () -> command / alloc, fail oom :=
+  | () ->
+    program "/bin/test"
+      |> with_argument "-t"
+      |> with_argument "1"
+
+// The folder of the user, or "".
+let {pub} home : () -> string / process :=
+  | () -> match variable "HOME" with
+    | ok (some folder) -> folder
+    | _                -> ""
