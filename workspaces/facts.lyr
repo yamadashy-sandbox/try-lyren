@@ -3,6 +3,7 @@
 let env.ask
 let env.ask.(answer, answer_to, failed, said, told)
 let env.core.(
+  arith.(div),
   bool.(bool, false, true),
   effect.(attempt, fail),
   failure.(oom),
@@ -27,9 +28,17 @@ let {pub} opened := (
   | unknown string
 )
 
+// closed has nothing open. idle has only chats whose agents have finished, the last of them
+// at that second since 1970. busy says what else is open.
+let {pub} activity := (
+  | closed
+  | idle u64
+  | busy string
+)
+
 let {pub} open_at := (
   path : string,
-  what : string,
+  what : activity,
 )
 
 // All that the verdict depends on. A number is none if it could not be found out, and there
@@ -41,7 +50,9 @@ let {pub} facts := (
   uncommitted : option u32,
   unpushed    : option u32,
   open        : string,
-  doubts      : list string,
+  // What would be closed with a folder that can go, or nothing.
+  closes : string,
+  doubts : list string,
 )
 
 let numeral : str -> option u64 :=
@@ -69,9 +80,9 @@ let status := (
   names    : list string,
 )
 
-let read_status : bool -> str -> status / alloc, fail oom :=
-  | package printed ->
-    text.split "\u{0}" (add_entry package) (
+let read_status : bool -> ref (list string) -> str -> status / alloc, fail oom :=
+  | package generated printed ->
+    text.split "\u{0}" (add_entry package generated) (
       status (
         whole    := false,
         detached := false,
@@ -83,11 +94,12 @@ let read_status : bool -> str -> status / alloc, fail oom :=
 
 // Any line that is no header and no ignored file is a change, also one of a kind that this
 // does not know.
-let add_entry : bool -> status -> str -> status / alloc, fail oom :=
-  | _ s "" -> s
-  | package s line -> match text.drop_start "! " line with
+let add_entry :
+  bool -> ref (list string) -> status -> str -> status / alloc, fail oom :=
+  | _ _ s "" -> s
+  | package generated s line -> match text.drop_start "! " line with
     | some path -> (
-      match rebuildable package path with
+      match rebuildable package path ∨ is_among generated path with
         | true  -> s
         | false ->
           status (
@@ -115,6 +127,11 @@ let add_entry : bool -> status -> str -> status / alloc, fail oom :=
           ignored  := s.ignored,
           names    := s.names,
         )
+
+// evidence.lyr has found out which of the files a build makes.
+let is_among : ref (list string) -> str -> bool :=
+  | names path ->
+    list.any (| (name : ref string) -> text.equal path (string.view name)) names
 
 // Three names are enough to know what they are about.
 let named : u32 -> str -> list string -> list string / alloc, fail oom :=
@@ -201,22 +218,27 @@ let heard : option (ref answer) -> str :=
     | some (told printed) -> string.view printed
     | _                   -> ""
 
-let {pub} facts_of : ref opened -> ref said -> facts / alloc, fail oom :=
-  | open here -> (
-    let seen    := read_status here.place.package (heard (answer_to ask.changes here));
+let {pub} facts_of :
+  u64 -> ref opened -> ref (list string) -> ref said -> facts / alloc, fail oom :=
+  | now open generated here -> (
+    let seen := read_status here.place.package generated (
+      heard (answer_to ask.changes here)
+    );
     let changes := match seen.whole with
       | true  -> some seen.changes
       | false -> none;
     let commits := small (heard (answer_to ask.unpushed here));
-    let what    := open_in open (string.view here.place.path);
-    let kept    := (
+    let (what, closes, reason) := told_of now (
+      open_in open (string.view here.place.path)
+    );
+    let kept := (
       repository_doubts here nil
         |> detached_doubt seen.detached commits
         |> count_doubts "unpushed commits" commits here
         |> count_doubts "uncommitted changes" changes here
     );
     let doubts := size_doubts (answer_to ask.size here) (
-      open_doubts what (ignored_doubts seen kept)
+      open_doubts reason (ignored_doubts seen kept)
     );
     facts (
       name        := plain (string.view here.place.name),
@@ -225,6 +247,7 @@ let {pub} facts_of : ref opened -> ref said -> facts / alloc, fail oom :=
       uncommitted := changes,
       unpushed    := commits,
       open        := what,
+      closes      := closes,
       doubts      := doubts,
     )
   )
@@ -307,28 +330,64 @@ let remote_doubts :
     | _ -> unless_told "its remote branches" reply doubts
 
 let open_doubts : ref string -> list string -> list string / alloc, fail oom :=
-  | what doubts -> match string.view what with
-    | "-" -> doubts
-    | "?" -> cons ("Orca did not say if something is open", doubts)
-    | _   -> cons ("open in Orca: ${what}", doubts)
+  | reason doubts -> match str.len (string.view reason) with
+    | 0 -> doubts
+    | _ -> cons ("${reason}", doubts)
 
-// What Orca has open in a folder or below it, - for nothing and ? if that is not known.
-let open_in : ref opened -> str -> string / alloc, fail oom :=
+// So many seconds without anything new, and an idle chat no longer keeps its folder.
+let long_idle : u64 := 259200
+
+// The text for the column, what closes with the folder and the reason to keep it. A time that
+// is still to come is no time.
+let told_of : u64 -> activity -> (string, string, string) :=
+  | now what -> match what with
+    | closed    -> ("-",      "", "")
+    | busy "?"  -> ("?",      "", "Orca did not say if something is open")
+    | busy why  -> ("${why}", "", "open in Orca: ${why}")
+    | idle last -> idle_for now last
+
+let idle_for : u64 -> u64 -> (string, string, string) :=
+  | now last when now < last -> ("chat, ?", "", "idle chat, time not known")
+  | now last -> (
+    let days := div (now - last) 86400;
+    match long_idle ≤ now - last with
+      | true  -> ("chat, ${days} d", "idle chat, ${days} d", "")
+      | false -> ("chat, ${days} d", "", "idle chat, only ${days} d")
+  )
+
+// What Orca has open in a folder or below it.
+let open_in : ref opened -> str -> activity / alloc, fail oom :=
   | open path -> match open with
-    | unknown _   -> "?"
+    | unknown _   -> busy "?"
     | known spots -> (
       let mine  := folded path;
       let below := "${mine}/";
       list.look (
-        | (found : string) (one : ref open_at) -> (
+        | (found : activity) (one : ref open_at) -> (
           let theirs := string.view one.path;
           let here   := text.equal theirs (string.view mine);
           match here ∨ text.starts (string.view below) theirs with
-            | true  -> "${one.what}"
+            | true  -> both found (ref one.what)
             | false -> found
         )
-      ) "-" spots
+      ) closed spots
     )
+
+// What is busy counts more than what is idle, and the last time more than those before.
+let both : activity -> ref activity -> activity :=
+  | (busy why) _   -> busy why
+  | closed other   -> copied other
+  | (idle a) other -> match other with
+    | closed            -> idle a
+    | busy why          -> busy "${why}"
+    | idle b when a < b -> idle b
+    | idle _            -> idle a
+
+let copied : ref activity -> activity :=
+  | what -> match what with
+    | closed   -> closed
+    | idle at  -> idle at
+    | busy why -> busy "${why}"
 
 // The disk takes A for a, so the comparison does too.
 let folded : str -> string / alloc, fail oom :=
@@ -351,27 +410,58 @@ let spots_in : ref json -> opened / alloc, fail oom :=
     | _                      -> unknown "its answer has no worktrees"
 
 let add_spot : list open_at -> ref json -> list open_at / alloc, fail oom :=
-  | spots row -> match (json.member "path" row, what_is_open row) with
-    | (some (json.text path), some what) ->
-      cons (open_at (path := folded (string.view path), what := what), spots)
-    | _                                  -> spots
+  | spots row -> match json.member "path" row with
+    | some (json.text path) ->
+      cons (
+        open_at (path := folded (string.view path), what := what_is_open row),
+        spots
+      )
+    | _                     -> spots
 
 // ? if the row does not have what this looks for.
-let what_is_open : ref json -> option string :=
+let what_is_open : ref json -> activity / alloc, fail oom :=
   | row -> match (json.member "agents" row, terminals row) with
-    | (some (json.items nil),    some false) -> none
-    | (some (json.items nil),    some true)  -> some "terminal"
-    | (some (json.items agents), some _)     -> (
-      match list.any working agents with
-        | true  -> some "agent, working"
-        | false -> some "agent, idle"
+    | (some (json.items _),      some true)  -> busy "terminal"
+    | (some (json.items nil),    some false) -> closed
+    | (some (json.items agents), some false) -> (
+      match list.all has_finished agents with
+        | false -> busy "agent, not finished"
+        | true  -> list.look last_of (since (json.member "lastActivityAt" row)) agents
     )
-    | _                                      -> some "?"
+    | _                                      -> busy "?"
 
-let working : ref json -> bool :=
-  | agent -> match json.member "state" agent with
-    | some (json.text state) when text.equal "done" (string.view state) -> false
-    | _                                                                 -> true
+// Everything that Orca says of the agent has to say that it is done. A word that this does
+// not know, such as one for a question or a permission, is another state.
+let has_finished : ref json -> bool / alloc, fail oom :=
+  | agent ->
+    says "/state" "done" agent
+      ∧ says "/mainAgent/state" "done" agent
+      ∧ says "/mainAgent/outcome" "success" agent
+      ∧ says "/activity/status" "done" agent
+      ∧ is_quiet agent
+
+let says : str -> str -> ref json -> bool / alloc, fail oom :=
+  | where wanted value -> match json.find where value with
+    | some (json.text found) -> text.equal wanted (string.view found)
+    | _                      -> false
+
+// No agent of its own, and nobody stopped it.
+let is_quiet : ref json -> bool :=
+  | agent -> match (json.member "children" agent, json.member "interrupted" agent) with
+    | (some (json.items nil), some (json.flag false)) -> true
+    | _                                               -> false
+
+// Orca counts in milliseconds. Without a time there is no idle, but a reason to keep.
+let since : option (ref json) -> activity :=
+  | time -> match time with
+    | some (json.whole ms) when 1000000000000 < ms -> idle (div (u64 ms) 1000)
+    | _                                            -> busy "chat, time not known"
+
+let last_of : activity -> ref json -> activity :=
+  | found agent -> (
+    let changed := since (json.member "updatedAt" agent);
+    both found changed
+  )
 
 let terminals : ref json -> option bool :=
   | row ->

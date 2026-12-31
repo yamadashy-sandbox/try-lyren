@@ -1,9 +1,9 @@
 // workspaces [ROOT] lists the folders ROOT/REPOSITORY/NAME, by default those of Orca, and
 // says of each whether it could be removed, and if not, why. It only looks.
 let env.ask
-let env.ask.(answer, failed, said, told)
+let env.ask.(answer, answer_to, failed, said, told)
 let env.core.(
-  effect.(fail, log),
+  effect.(fail, log, state),
   failure.(oom),
   mem.(alloc, ref),
   num.(u32, u64),
@@ -12,6 +12,7 @@ let env.core.(
   task.(async),
   text.(string),
 )
+let env.evidence.(generated)
 let env.facts
 let env.facts.(facts_of, opened, unknown)
 let env.places
@@ -30,7 +31,7 @@ let env.verdict.(judge)
 // So many folders are looked at together.
 let lanes : u32 := 8
 
-let main : () -> exit / alloc, async, fail oom, fs.read, io, log, process :=
+let main : () -> exit / alloc, async, fail oom, fs.read, io, log, process, state :=
   | () -> match argument 0 with
     | some root -> list_all root
     | none -> match ask.home () with
@@ -40,7 +41,8 @@ let main : () -> exit / alloc, async, fail oom, fs.read, io, log, process :=
       )
       | told home  -> list_all "${text.trim (string.view home)}/orca/workspaces"
 
-let list_all : string -> exit / alloc, async, fail oom, fs.read, io, log, process :=
+let list_all :
+  string -> exit / alloc, async, fail oom, fs.read, io, log, process, state :=
   | given -> match fs.canonicalize given with
     | err cause -> (
       warn "${given}: ${reason cause}";
@@ -67,14 +69,15 @@ let seconds : answer -> u64 :=
   )
   | failed _     -> 0
 
-let report : u64 -> ref opened -> list said -> () / alloc, fail oom, io, log :=
+let report :
+  u64 -> ref opened -> list said -> () / alloc, fail oom, fs.read, io, log, state :=
   | now open all -> (
     match open with
       | unknown why -> warn "It is not known what is open in Orca: ${why}"
       | _           -> ();
     let rows := table.largest_first (
       list.look (
-        | (done : list row) (one : ref said) -> cons (judged open one, done)
+        | (done : list row) (one : ref said) -> cons (judged now open one, done)
       ) nil all
     );
     println (table.heading ());
@@ -82,9 +85,13 @@ let report : u64 -> ref opened -> list said -> () / alloc, fail oom, io, log :=
     println (table.total rows)
   )
 
-let judged : ref opened -> ref said -> row / alloc, fail oom :=
-  | open one -> (
-    let known := facts_of open one;
+let judged : u64 -> ref opened -> ref said -> row / alloc, fail oom, fs.read, state :=
+  | now open one -> (
+    let entries := match answer_to ask.changes one with
+      | some (told printed) -> string.view printed
+      | _                   -> "";
+    let made  := generated one.place entries;
+    let known := facts_of now open made one;
     let what  := judge known;
     row (facts := known, verdict := what)
   )

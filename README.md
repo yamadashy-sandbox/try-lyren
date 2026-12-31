@@ -12,7 +12,7 @@ Tried on 30 December 2026 on Apple silicon with Lyren
 | [dry-run](dry-run/dry_run.lyr) | One function under a handler that prints and one that renames | yes | yes | yes | 46 | 67 KB |
 | [split](split/split.lyr) | Groups lines into parts with a size proved to be within a limit | yes | yes | with a workaround | 82 | 67 KB |
 | [portusage](portusage/README.md) | What runs on each listening TCP port of this Mac, with a newer Lyren | yes | no | yes | 1,640 | 1,439 KB |
-| [workspaces](workspaces/workspaces.lyr) | Lists git worktrees and says which hold nothing unsaved | yes | no | yes | 764 | 1.6 MB |
+| [workspaces](workspaces/workspaces.lyr) | Lists git worktrees and says which hold nothing unsaved | yes | no | yes | 942 | 1.7 MB |
 
 A build takes 0.1 to 0.5 seconds. Code lines leave out comments and blank lines.
 
@@ -59,16 +59,20 @@ workspaces/reject.lyr:8:44  warning[N31] Nothing proves that this value meets th
 `~/orca/workspaces`, largest first. It only looks. A part of a run over test folders:
 
 ```text
-     SIZE  LAST COMMIT  UNCOMMITTED  UNPUSHED  OPEN            VERDICT       WORKSPACE
-   2.8 MB        0 min            0         0  -               ok to remove  repo/modules-only
-   108 KB        0 min            0         1  -               keep          repo/no-remote: 1 unpushed; a whole repository, with branches and stashes of its own; no remote branch is known
-    28 KB        0 min            0         0  -               keep          repo/ignored-env: 2 ignored: secrets/, .env
-    20 KB        0 min            0         0  -               ok to remove  repo/clean
-    20 KB        0 min            2         0  -               keep          repo/untracked: 2 uncommitted
-    20 KB        0 min            0         1  -               keep          repo/detached-lost: 1 unpushed; HEAD is detached
-    20 KB        0 min            0         0  -               ok to remove  repo/name with space 日本語
-    20 KB        0 min            0         2  -               keep          repo/unpushed: 2 unpushed
-     4 KB            ?            ?         ?  -               keep          repo/not-git: not a git folder
+     SIZE  LAST COMMIT  UNCOMMITTED  UNPUSHED  OPEN                  VERDICT       WORKSPACE
+   2.8 MB        0 min            0         0  -                     ok to remove  repo/modules-only
+   108 KB        0 min            0         1  -                     keep          repo/no-remote: 1 unpushed; a whole repository, with branches and stashes of its own; no remote branch is known
+    32 KB        0 min            0         0  -                     keep          repo/js-hand: 1 ignored: index.js
+    32 KB        0 min            0         0  -                     ok to remove  repo/js-compiled
+    28 KB        0 min            0         0  -                     keep          repo/ignored-env: 2 ignored: secrets/, .env
+    20 KB        0 min            0         0  -                     ok to remove  repo/name with space 日本語
+    20 KB        0 min            0         0  chat, 5 d             ok to remove  repo/chat-5d: with its idle chat, 5 d
+    20 KB        0 min            0         0  -                     ok to remove  repo/clean
+    20 KB        0 min            0         0  chat, 2 d             keep          repo/chat-2d: idle chat, only 2 d
+    20 KB        0 min            0         0  agent, not finished   keep          repo/chat-waiting: open in Orca: agent, not finished
+    20 KB        0 min            2         0  -                     keep          repo/untracked: 2 uncommitted
+    20 KB        0 min            0         1  -                     keep          repo/detached-lost: 1 unpushed; HEAD is detached
+     4 KB            ?            ?         ?  -                     keep          repo/not-git: not a git folder
 ```
 
 A folder is kept if any of these holds:
@@ -78,11 +82,29 @@ A folder is kept if any of these holds:
 - git ignores something in it that is not plainly rebuildable. `rebuildable` in
   [facts.lyr](workspaces/facts.lyr) has the list, such as `node_modules`, `dist`, `.venv`
   and caches. `lib` at the top counts next to a `package.json`.
-- Orca has an agent or a terminal open there, also an idle one.
+  Two generated files count too, but only with evidence, as below.
+- Orca has a terminal open there, or an agent that has not finished, or one that finished
+  less than 3 days ago.
 - It has submodules checked out, or files that git was told not to compare
   (`assume-unchanged`, `skip-worktree`). It is a whole repository and no linked worktree.
 - Something could not be found out: git or `du` failed, no remote branch is known, it is no
   git folder, or Orca gave no complete answer.
+
+A folder whose only open thing is a chat that ended 3 days ago or more can go, and the row
+says that the chat goes with it. A chat has ended if each word that Orca has for the state of
+the agent says so, nobody stopped it, and it has no agents of its own. Any other word, such as
+one for a question or a permission, keeps the folder. The time is the later one of
+`updatedAt` of its agents and `lastActivityAt` of the worktree in `orca worktree ps --json`.
+Without either one, or with one that is still to come, the folder stays. An agent that ended
+its turn with a question in plain words counts as finished, since Orca says so.
+
+[evidence.lyr](workspaces/evidence.lyr) looks for what shows that a build made a file:
+
+- `index.js` at the top: there is a `src/index.ts`, and either `tsconfig.json` compiles `src`
+  into the top folder, or the `build` script in `package.json` has `--file index.js`. The next
+  build would write over a file made by hand there.
+- `stats.html`: it has the title of a report of `rollup-plugin-visualizer`, and the
+  `package.json` beside it has that plugin.
 
 What it cannot see: "on a remote branch" is as of the last fetch, since a fetch would write.
 Things can change after the look. Orca's paths are compared without regard to the case of A
@@ -100,7 +122,8 @@ starts with a point, are left out.
   as `unsupported visibility`.
 - **In the types:** [facts.lyr](workspaces/facts.lyr), [verdict.lyr](workspaces/verdict.lyr)
   and [table.lyr](workspaces/table.lyr) can neither run a program nor touch a file.
-  [places.lyr](workspaces/places.lyr) can only read files. `process` is in the types of
+  [places.lyr](workspaces/places.lyr) and [evidence.lyr](workspaces/evidence.lyr) can only
+  read files. `process` is in the types of
   [ask.lyr](workspaces/ask.lyr) and of `main` and `list_all`, which call it.
 - **Not in the types:** `process` says that a program runs, and not which one or what it
   does. That the commands only read is a matter of reading `ask.lyr`, which is short for that

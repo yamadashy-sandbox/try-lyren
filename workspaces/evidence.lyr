@@ -1,0 +1,125 @@
+// Ignored files that a build makes again, although their names do not say so. Each needs
+// evidence in the folder. The rows allow fs.read alone.
+let env.core.(
+  array.(vec),
+  bool.(bool, false, true),
+  effect.(attempt, fail, state),
+  failure.(oom),
+  mem.(alloc, arena, mut, ref),
+  num.(u32),
+  option.(none, some),
+  result.(err, ok, result),
+  text.(str, string),
+)
+let env.places.(place)
+let env.std.(
+  encoding.json,
+  encoding.json.(json),
+  fs, fs.path,
+  host.(io_error),
+  list,
+  list.(cons, list, nil),
+  text,
+)
+
+// Those among the entries of git status that a build of this folder makes.
+let {pub} generated :
+  ref place -> str -> list string / fs.read, alloc, fail oom, state :=
+  | where printed -> text.split "\u{0}" (
+    | (done : list string) (line : str) -> match text.drop_start "! " line with
+      | none -> done
+      | some name -> match is_made where.path name with
+        | true  -> cons ("${name}", done)
+        | false -> done
+  ) nil printed
+
+let is_made : ref string -> str -> bool / fs.read, alloc, fail oom, state :=
+  | root name -> match text.equal "index.js" name with
+    | true  -> makes_index root
+    | false -> match text.equal "stats.html" (path.name name) with
+      | true  -> is_report root name
+      | false -> false
+
+// The index.js at the top is made from src/index.ts, if tsconfig.json puts what is in src
+// here, or if the build script of package.json names it as the file to write. The next
+// build would write over anything else there.
+let makes_index : ref string -> bool / fs.read, alloc, fail oom :=
+  | root -> match fs.is_file "${root}/src/index.ts" with
+    | false -> false
+    | true  -> compiles_here root ∨ bundles_here root
+
+let compiles_here : ref string -> bool / fs.read, alloc, fail oom :=
+  | root -> (
+    let config := parsed "${root}/tsconfig.json";
+    says "/compilerOptions/rootDir" "src" config
+      ∧ says "/compilerOptions/outDir" "." config
+      ∧ ¬(is_set "/compilerOptions/noEmit" config)
+  )
+
+let bundles_here : ref string -> bool / fs.read, alloc, fail oom :=
+  | root -> (
+    let package := parsed "${root}/package.json";
+    match json.find "/scripts/build" package with
+      | some (json.text script) -> (
+        let whole := " ${script} ";
+        text.has " --file index.js " (string.view whole)
+      )
+      | _                       -> false
+  )
+
+// A bundle report: its own title says so, and the package.json beside it has the plugin
+// that writes it.
+let is_report : ref string -> str -> bool / fs.read, alloc, fail oom, state :=
+  | root name -> (
+    let file    := path.join name (string.view root);
+    let folder  := "${path.folder (string.view file)}";
+    let package := parsed "${folder}/package.json";
+    match has_plugin package with
+      | true  -> has_title file
+      | false -> false
+  )
+
+let has_plugin : ref json -> bool / alloc, fail oom :=
+  | package ->
+    is_set "/devDependencies/rollup-plugin-visualizer" package
+      ∨ is_set "/dependencies/rollup-plugin-visualizer" package
+
+// The title is near the start of a file that can be large.
+let has_title : ref string -> bool / fs.read, alloc, fail oom, state :=
+  | file -> match fs.open file (| (from : ref fs.handle) -> title_in from) with
+    | ok found -> found
+    | err _    -> false
+
+let title_in :
+  ref fs.handle -> result bool io_error / fs.read, alloc, fail oom, state :=
+  | from -> (
+    let room := arena 65536;
+    let data := mut (vec.empty_in room ());
+    match fs.read_from from 2048 data with
+      | err cause -> err cause
+      | ok _ -> match str.from_utf8 (vec.view data) with
+        | err _   -> ok false
+        | ok head -> ok (text.has "<title>Rollup Visualizer</title>" head)
+  )
+
+// null if there is no such file or it is no plain JSON, so that it is no evidence.
+let parsed : ref string -> json / fs.read, alloc, fail oom :=
+  | file -> match fs.read_to_string file with
+    | err _    -> json.null
+    | ok whole ->
+      match with (attempt json.problem) (json.parse (string.view whole)) with
+        | err _    -> json.null
+        | ok value -> value
+
+let says : str -> str -> ref json -> bool / alloc, fail oom :=
+  | where wanted value -> match json.find where value with
+    | some (json.text found) -> text.equal wanted (string.view found)
+    | _                      -> false
+
+let is_set : str -> ref json -> bool / alloc, fail oom :=
+  | where value -> match json.find where value with
+    | some (json.flag false) -> false
+    | some _                 -> true
+    | _                      -> false
+
+let env.module := env.evidence

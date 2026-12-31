@@ -6,7 +6,7 @@ let env.core.(
   mem.(alloc, ref),
   num.(u32, u64),
   option.(none, option, some),
-  text.(string),
+  text.(str, string),
 )
 let env.facts.(facts)
 let env.std.(
@@ -43,7 +43,7 @@ let {pub} heading : () -> string :=
 let line : string -> string -> string -> string -> string -> string -> string :=
   | size age changes commits open rest -> (
     let front := "${fmt.right 9 size}  ${fmt.right 11 age}  ${fmt.right 11 changes}";
-    "${front}  ${fmt.right 8 commits}  ${fmt.left 14 open}  ${rest}"
+    "${front}  ${fmt.right 8 commits}  ${fmt.left 20 open}  ${rest}"
   )
 
 let {pub} shown : u64 -> ref row -> string / alloc, fail oom :=
@@ -67,7 +67,9 @@ let judged : ref verdict -> ref facts -> string :=
 
 // Only here does a row say that a folder can go, and only for a proof.
 let may_go : clear -> ref facts -> string :=
-  | _ f -> "ok to remove  ${f.name}"
+  | _ f -> match str.len (string.view f.closes) with
+    | 0 -> "ok to remove  ${f.name}"
+    | _ -> "ok to remove  ${f.name}: with its ${f.closes}"
 
 let count : option u32 -> string :=
   | some n -> "${n}"
