@@ -27,7 +27,7 @@ let address : loopback -> string :=
   | six  -> "::1"
 
 // All that one port may take, from the call to the end of its answer.
-let limit := time.duration (nanoseconds := 1000000000,)
+let limit := time.duration (nanoseconds := 800000000,)
 
 // How a talk has ended.
 let ending := (
@@ -41,20 +41,35 @@ let ending := (
 // One place for the bytes of all ports. A port takes up to 240 KB of it.
 let desks := arena 64000000
 
-// What to show for a port: the title of its page or a word for what came back.
-let {pub} page : loopback -> u32 -> string / alloc, async, diverge, fail oom, net, state :=
+// What a port has said. scheme is how to open it in a browser, or "".
+let {pub} answer := (
+  page   : string,
+  server : string,
+  scheme : string,
+)
+
+let {pub} page :
+  loopback -> u32 -> answer / alloc, async, diverge, fail oom, net, state :=
   | way port -> (
     let data := mut (vec.empty_in desks ());
     let talk := future (visit way port data);
     let end  := future (after_limit ());
     let how  := (race (talk, end)).await;
     match how with
-      | refused -> "(gone)"
-      | closed  -> "-"
-      | secure  -> "(HTTPS)"
-      | late when vec.len data = 0 -> "(no answer)"
-      | _ -> shown (reply.of (vec.view data))
+      | refused -> without "gone"      ""
+      | closed  -> without "not http"  ""
+      | secure  -> without "https?"    "https"
+      | late when vec.len data = 0 -> without "no answer" ""
+      | _                          -> read (reply.of (vec.view data))
   )
+
+let {pub} without : string -> string -> answer :=
+  | page scheme -> answer (page := page, server := "", scheme := scheme)
+
+let read : reply.reply -> answer :=
+  | r -> match r.http with
+    | true  -> answer (page := r.page, server := r.server, scheme := "http")
+    | false -> without r.page ""
 
 let after_limit : () -> ending / async :=
   | () -> (
@@ -62,14 +77,10 @@ let after_limit : () -> ending / async :=
     late
   )
 
-let shown : reply.reply -> string :=
-  | reply.foreign       -> "-"
-  | reply.titled name   -> name
-  | reply.plain word    -> word
-
 // Ask for the page, and once more in TLS if the other side hangs up on that.
 let visit :
-  loopback -> u32 -> mut (vec u8) -> ending / alloc, async, diverge, fail oom, net, state :=
+  loopback -> u32 -> mut (vec u8) ->
+    ending / alloc, async, diverge, fail oom, net, state :=
   | way port data -> match talked way port (request port) data with
     | closed -> secured way port data
     | how    -> how
@@ -116,8 +127,8 @@ let heard :
   )
 
 let aim : u32 -> bytes -> u32 / diverge :=
-  | 0    data -> reply.worth data
-  | goal _    -> goal
+  | 0 data -> reply.worth data
+  | goal _ -> goal
 
 // Look for the end of a title in the new bytes alone, with a few before them since a
 // read can cut it. So a server that sends single bytes cannot keep the others waiting.
@@ -141,10 +152,12 @@ let secured :
     | err _  -> closed
 
 let hello :=
-  bytes "\x16\x03\x01\x00\x33\x01\x00\x00\x2f\x03\x03portusage asks if you speak TLS.\x00\x00\x08\xc0\x2f\xc0\x2b\x13\x01\x00\x9c\x01\x00"
+  bytes
+    "\x16\x03\x01\x00\x33\x01\x00\x00\x2f\x03\x03portusage asks if you speak TLS.\x00\x00\x08\xc0\x2f\xc0\x2b\x13\x01\x00\x9c\x01\x00"
 
 let greeted :
-  mut (vec u8) -> ref tcp.stream -> ending / alloc, async, diverge, fail oom, net, state :=
+  mut (vec u8) -> ref tcp.stream ->
+    ending / alloc, async, diverge, fail oom, net, state :=
   | data peer -> (
     let _   := tcp.write peer hello;
     let _   := tcp.read_into peer 1000 data;
@@ -161,4 +174,4 @@ let greeting : bytes -> ending :=
       | (21, 3) -> secure
       | _       -> closed
   )
-  | _ -> closed
+  | _                            -> closed

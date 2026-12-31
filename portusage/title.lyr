@@ -14,13 +14,13 @@ let env.octets.(find, here)
 // styles and drawings can hold a title that is not that of the page.
 let {pub} find_title : u32 -> bytes -> option bytes / diverge :=
   | at data -> match find "<" at data with
-    | none      -> none
+    | none -> none
     | some open -> match skipped (open + 1) data with
-      | "" -> (
+      | ""    -> (
         match tag "title" (open + 1) data with
           | false -> find_title (open + 1) data
           | true  -> match tag_end 0 (open + 6) data with
-            | none      -> none
+            | none -> none
             | some from -> match find "</title" from data with
               | none      -> none
               | some stop -> some (octets.part from stop data)
@@ -61,11 +61,11 @@ let ends_name : u32 -> bytes -> bool :=
 let tag_end : u8 -> u32 -> bytes -> option u32 / diverge :=
   | quote at data when at < slice.len data -> (
     match (quote, data[at]) with
-      | (0, 62) -> some (at + 1)
-      | (0, 34) -> tag_end 34 (at + 1) data
-      | (0, 39) -> tag_end 39 (at + 1) data
-      | (0, _)  -> tag_end 0  (at + 1) data
-      | (q, b) when q = b -> tag_end 0 (at + 1) data
-      | (q, _)  -> tag_end q  (at + 1) data
+      | (0, 62)           -> some (at + 1)
+      | (0, 34)           -> tag_end 34 (at + 1) data
+      | (0, 39)           -> tag_end 39 (at + 1) data
+      | (0, _)            -> tag_end 0  (at + 1) data
+      | (q, b) when q = b -> tag_end 0  (at + 1) data
+      | (q, _)            -> tag_end q  (at + 1) data
   )
   | _ _ _ -> none

@@ -31,7 +31,7 @@ let same : u32 -> bytes -> u32 -> bytes -> bool / diverge :=
 
 let small : u8 -> u8 :=
   | b when 64 < b ∧ b < 91 -> b + 32
-  | b                      -> b
+  | b -> b
 
 // The bytes from one offset up to another, or none of them if there are not so many.
 let {pub} part : u32 -> u32 -> bytes -> bytes :=

@@ -14,10 +14,12 @@ let env.core.(
 let env.std.(num.u32, text)
 let env.(label, octets, octets.(find, here, part), title)
 
+// page is the title or a word for what came back, and server what the server calls
+// itself, or "".
 let {pub} reply := (
-  | foreign
-  | titled string
-  | plain  string
+  page   : string,
+  server : string,
+  http   : bool,
 )
 
 // Bytes behind this offset are not read. A title stands near the start of a page.
@@ -26,13 +28,13 @@ let {pub} most : u32 := 65536
 // How many bytes the answer is worth: 0 as long as nobody can tell. Only a page of HTML
 // can have a title, so of anything else the head is enough.
 let {pub} worth : bytes -> u32 / diverge :=
-  | data when !(speaks_http data) -> 1
+  | data when ¬(speaks_http data) -> 1
   | data -> match body_of data with
-    | none      -> 0
+    | none -> 0
     | some body -> match may_have_title (kind_of body data) with
       | false -> 1
       | true  -> match field "\ncontent-length:" body data with
-        | "" -> most
+        | ""     -> most
         | digits -> match u32.parse digits with
           | ok n when n < most -> body + n
           | _                  -> most
@@ -61,7 +63,7 @@ let field : str -> u32 -> bytes -> str / diverge :=
         | none      -> ""
         | some stop -> text.trim (as_text (part from stop data))
     )
-    | _ -> ""
+    | _                      -> ""
 
 let as_text : bytes -> str :=
   | data -> match str.from_utf8 data with
@@ -101,33 +103,46 @@ let may_have_title : content -> bool :=
 // Whether the title is complete, asked only where a tag has just ended.
 let {pub} has_title : bytes -> bool / diverge :=
   | data -> match body_of data with
-    | none      -> false
+    | none -> false
     | some body -> match title.find_title body data with
       | some _ -> true
       | none   -> false
 
 let {pub} of : bytes -> reply / alloc, diverge, fail oom, state :=
-  | data when !(speaks_http data) ∨ slice.len data < 5 -> foreign
+  | data when slice.len data < 5 ∨ ¬(speaks_http data) ->
+    reply (page := "not http", server := "", http := false)
   | data -> match body_of data with
-    | none      -> plain "(unfinished)"
+    | none -> reply (page := "unfinished", server := "", http := true)
     | some body -> (
-      let status := status_of data;
-      let target := field "\nlocation:" body data;
-      match 299 < status ∧ status < 400 ∧ 0 < str.len target with
-        | true  -> plain "(redirect)"
-        | false -> of_body status body data
+      let page   := page_of (status_of data) body data;
+      let server := server_in body data;
+      reply (page := page, server := server, http := true)
     )
 
-let of_body : u32 -> u32 -> bytes -> reply / alloc, diverge, fail oom, state :=
-  | status body data -> (
+// Only a page that the server vouches for with 200 has a title worth reading.
+let page_of : u32 -> u32 -> bytes -> string / alloc, diverge, fail oom, state :=
+  | 200 body data -> (
     let kind := kind_of body data;
     match may_have_title kind with
-      | false -> plain (words_for status kind)
+      | false -> "${word kind}"
       | true  -> match title.find_title body data with
-        | none      -> plain (words_for status kind)
+        | none -> "no title"
         | some name -> match label.of_html name with
-          | "" -> plain (words_for status html)
-          | t  -> titled t
+          | "" -> "no title"
+          | t  -> t
+  )
+  | 0 _ _ -> "no status"
+  | status body data when 300 < status ∧ status < 309 ∧ ¬(status = 304) -> "redirect"
+  | status _ _ -> "${status}"
+
+let server_in : u32 -> bytes -> string / alloc, diverge, fail oom, state :=
+  | body data -> (
+    let first  := label.clean (field "\nserver:" body data);
+    let second := label.clean (field "\nx-powered-by:" body data);
+    match (string.view first, string.view second) with
+      | (_, "") -> first
+      | ("", _) -> second
+      | _       -> "${first}, ${second}"
   )
 
 // 0 for a status that is no number.
@@ -135,16 +150,6 @@ let status_of : bytes -> u32 :=
   | data -> match u32.parse (as_text (part 9 12 data)) with
     | ok n  -> n
     | err _ -> 0
-
-// A short word for an answer without a title. The number stands there only if the
-// server did not agree.
-let words_for : u32 -> content -> string / alloc, fail oom :=
-  | 426    _    -> "(WebSocket)"
-  | status kind when 199 < status ∧ status < 300 -> "(${word kind})"
-  | status kind -> match kind with
-    | unnamed -> "(${status})"
-    | other   -> "(${status})"
-    | _       -> "(${status}, ${word kind})"
 
 let word : content -> str :=
   | html    -> "no title"
