@@ -145,7 +145,7 @@ def serve(mode):
     del calls
 
 
-started = []
+started, groups = [], []
 
 
 def start(mode, folder, script=os.path.abspath(__file__), more=()):
@@ -153,6 +153,25 @@ def start(mode, folder, script=os.path.abspath(__file__), more=()):
                              stdout=subprocess.PIPE, text=True)
     started.append(child)
     return child
+
+
+def start_below(agent, count, mode, folder, script, *more):
+    """Servers below a process that looks like an agent: by its first argument, or by the script that python runs."""
+    if os.sep in agent:
+        command = [sys.executable, agent, "below", str(count), script, mode, *more]
+    else:
+        command = [agent, "-c", 'n=$1; shift; while [ $n -gt 0 ]; do "$@" & n=$((n - 1)); done; wait',
+                   "-", str(count), sys.executable, script, "serve", mode, *more]
+    child = subprocess.Popen(command, executable=sys.executable if os.sep in agent else "/bin/bash", cwd=folder,
+                             stdout=subprocess.PIPE, text=True, start_new_session=True)
+    groups.append(child.pid)
+    return child, [ports_of(child)[0] for _ in range(count)]
+
+
+def below(count, script, *words):
+    for _ in range(int(count)):
+        subprocess.Popen([sys.executable, script, "serve", *words])
+    signal.pause()
 
 
 def ports_of(child):
@@ -224,7 +243,7 @@ def main(program):
 
     top = tempfile.mkdtemp(prefix="portusage-")
     for path in ("plain", "shop/.git/worktrees/cart", "shop/deep/er", "cart", "loose/.git", "庭 plan/.git", "asked", "home", "home2", "home3",
-                 "farm/.git", "farm/apps/server", "farm/apps/search", "farm/web/src", "farm/tools", "twin/.git", "mixed/.git"):
+                 "farm/.git", "farm/apps/server", "farm/apps/search", "farm/web/src", "farm/tools", "twin/.git", "mixed/.git", "agents/.git", "fleet/.git", "bin"):
         os.makedirs(f"{top}/{path}")
     os.environ["ASKED"] = f"{top}/asked"
     for path, text in {"shop/.git/HEAD": "ref: refs/heads/main\n", "cart/.git": f"gitdir: {top}/shop/.git/worktrees/cart\n",
@@ -232,7 +251,8 @@ def main(program):
                        "loose/.git/HEAD": "0123456789abcdef\n"}.items():
         open(f"{top}/{path}", "w").write(text)
     for name in ("plain/my web server.py", "plain/庭 é.py", "farm/apps/server/server.ts", "farm/apps/search/server.ts", "farm/web/src/index.js",
-                 "farm/tools/worker.py", "farm/vite.js", "farm/gallery"):
+                 "farm/tools/worker.py", "farm/vite.js", "farm/gallery", "bin/codex", "fleet/worker.py",
+                 "agents/one.py", "agents/two.py", "agents/hand.py", "agents/orphan.py"):
         shutil.copy(__file__, f"{top}/{name}")
     pages = {
         "normal": "Garden plan", "untitled": "a page without a title", "json": "no page (JSON)", "text": "no page (plain text)",
@@ -285,6 +305,16 @@ def main(program):
         worker = [farm("never", "tools/worker.py", "--name", "mail"), farm("never@all", "tools/worker.py", "--name=stock"),
                 farm("never@two", "tools/worker.py")]
         worker_page = farm("normal", "tools/worker.py", "--name", "ready")
+        codex = f"{top}/bin/codex"
+        _, [one] = start_below("claude", 1, "normal", f"{top}/agents", "one.py")
+        _, [two_by] = start_below(codex, 1, "json@all", f"{top}/agents", "two.py", "--call", str(one))
+        hand = ports_of(start("json", f"{top}/agents", "hand.py"))[0]
+        gone, [orphan] = start_below("claude", 1, "json", f"{top}/agents", "orphan.py")
+        gone.kill()
+        gone.wait()
+        _, by_claude = start_below("claude", 3, "never", f"{top}/fleet", "worker.py")
+        _, by_codex = start_below(codex, 2, "json", f"{top}/fleet", "worker.py")
+        by_hand = [ports_of(start("json", f"{top}/fleet", "worker.py"))[0] for _ in range(3)]
         paged, placed, named = [{ports_of(child)[0]: (child.pid, *wanted) for child, wanted in group} for group in (paged, placed, named)]
         long, *used = [ports_of(child)[0] for child in (long, *used)]
         two, many = ports_of(two), ports_of(many)
@@ -295,7 +325,7 @@ def main(program):
         pair = [start("normal", f"{top}/twin"), start("normal", f"{top}/twin")]
         mixed, pair = [[ports_of(child)[0] for child in group] for group in (mixed, pair)]
         farmed = [port for _, port in (search, vite, gallery, server, index, *worker, worker_page)]
-        mine = [*paged, *placed, *named, long, *two, *used, *pair, *mixed, *farmed]
+        mine = [*paged, *placed, *named, long, *two, *used, *pair, *mixed, *farmed, one, two_by, hand, orphan, *by_claude, *by_codex, *by_hand]
         clients = [socket.create_connection(("127.0.0.1", port)) for port in used]
         # A call whose own end has the number of a port on which somebody else listens.
         six = next(port for port in paged if paged[port][1] == "normal@six")
@@ -335,7 +365,15 @@ def main(program):
         check("nothing about the ports without a page", words_out, [])
         check("japanese title is cut", (rows[long][4].split("  ")[0][-1], wide(rows[long][4].split("  ")[0]) <= 40), ("…", True))
         check("a user that does not listen", all(f"← {own[:-3]}" in output or port not in rows for port in used), True)
-        check("last line", output.splitlines()[-1], "● opens in a browser    LAN open to other devices")
+        check("last line", output.splitlines()[-1], "● opens in a browser    LAN open to other devices    by Claude/Codex started by that agent")
+        got = [re.sub(r" \d+s\b", "", line) for line in blocks["agents"]]
+        check("agents", got, [f"  ● {one}  Garden plan  one.py  ← two  by Claude",
+                              *[line for _, line in sorted([(two_by, f"    {two_by} LAN  two  two.py  by Codex"), (hand, f"    {hand}  hand  hand.py"), (orphan, f"    {orphan}  orphan  orphan.py")])]])
+        got = [re.sub(r" \d+s\b", "", line) for line in blocks["fleet"]]
+        fold = lambda ports: f"    worker.py  worker {', '.join(map(str, sorted(ports)))}"
+        check("a line for each mark", got, [*[f"    {port}  worker  worker.py  by Codex" for port in sorted(by_codex)],
+                                            *[line for _, line in sorted([(min(by_claude), fold(by_claude) + "  by Claude"), (min(by_hand), fold(by_hand))])]])
+        check("no mark at the apps", re.findall("by (?:Claude|Codex)$", "\n".join(blocks.get("apps", [])), re.M), [])
 
         text = open(kept).read()
         check("only the user can read it", [oct(os.stat(path).st_mode & 0o777) for path in (kept, os.path.dirname(kept))], ["0o600", "0o700"])
@@ -363,6 +401,14 @@ def main(program):
         check("an empty NO_COLOR", "\x1b" in shown[6], True)
         check("link", f"\x1b]8;;http://localhost:{vite[1]}/\x1b\\\x1b[4;32mGarden plan\x1b[0m\x1b]8;;\x1b\\" in shown[2], True)
         check("links lead to pages", {int(port) for port in re.findall(r"localhost:(\d+)/", shown[2])} & set(mine) == {port for port in rows if rows[port][1] == "●" and port in mine}, True)
+
+        # A terminal without a size says 0.
+        for columns in (0, 5, 39):
+            narrow, status, _ = run(program, mine, home=home, columns=columns)
+            bare = SEQUENCE.sub("", narrow)
+            check(f"{columns} columns count as unknown", (status, "oom" in narrow, [line for line in bare.splitlines() if line.startswith("●")], max(map(wide, bare.splitlines())) <= 100),
+                  (0, False, [output.splitlines()[-1]], True))
+        check("40 columns are not", max(map(wide, SEQUENCE.sub("", run(program, mine, home=home, columns=40)[0]).splitlines())) <= 40, True)
 
         # One port in detail asks again.
         with ThreadPoolExecutor(6) as pool:
@@ -416,6 +462,7 @@ def main(program):
         planted = whole.replace("page\tGarden plan", "page\tGarden \x1b]0;x\x07plan")
         for case, data in {"broken": b"\xff\xfe\x00\t\t\n\n9\t9", "cut in an outcome": whole[:whole.rindex("\tpage\t") + 3].encode(),
                            "cut in a title": whole[:whole.rindex("Garden plan") + 3].encode(), "without a title": whole.replace("page\tGarden", "page Garden").encode(),
+                           "extra columns and unknown lines": ("last\tThu Dec 31 21:38:05 2026\nnonsense\n\n" + whole.replace("\n", "\tGarden plan\tmore\n") + "x\ty\tz\tpage\tno\n").encode(),
                            "planted": planted.encode()}.items():
             open(kept, "wb").write(data)
             check(f"{case} memory", (like(run(program, mine, home=home)[0]), pages_of(open(kept)) == pages_of(whole.splitlines(True))), (True, True))
@@ -447,6 +494,11 @@ def main(program):
         check("with its answer", [line.split("\t")[3] for line in open(kept) if int(line.split("\t")[0]) == search[1]], ["no page (404)"])
         check("no secret in the memory", hidden in open(kept).read(), False)
     finally:
+        for group in groups:
+            try:
+                os.killpg(group, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
         for child in started:
             child.kill()
             child.wait()
@@ -456,5 +508,28 @@ def main(program):
     return wrong != 0
 
 
+def alone(program):
+    """Run the test as a child of launchd. An agent may have started it, and then each server here would have its mark."""
+    reader, writer = os.pipe()
+    if os.fork() == 0:
+        if os.fork() == 0:
+            while os.getppid() != 1:
+                time.sleep(0.01)
+            failed = 1
+            try:
+                failed = main(program)
+            finally:
+                sys.stdout.flush()
+                os.write(writer, b"%d" % failed)
+        os._exit(0)
+    os.close(writer)
+    return os.read(reader, 1) != b"0"
+
+
 if __name__ == "__main__":
-    sys.exit(serve(sys.argv[2]) if sys.argv[1] == "serve" else main(os.path.abspath(sys.argv[1])))
+    if sys.argv[1] == "serve":
+        serve(sys.argv[2])
+    elif sys.argv[1] == "below":
+        below(*sys.argv[2:])
+    else:
+        sys.exit(alone(os.path.abspath(sys.argv[1])))

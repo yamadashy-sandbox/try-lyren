@@ -11,7 +11,11 @@ let env.core.(
   text.(str, string),
 )
 let env.std.(cmp.(by, then, words), list, list.(cons, list, nil), text)
-let env.(ask.(four, loopback, six), command.(process), git, label)
+let env.(
+  ask.(four, loopback, six),
+  command.(agent, no_server, nobody, process),
+  git, label
+)
 let env.lsof.(family, link, socket, v4, v6)
 
 let {pub} port := (
@@ -26,7 +30,6 @@ let {pub} port := (
   called  : string,
   project : string,
   branch  : string,
-  apart   : bool,
   network : bool,
   age     : u32,
   started : string,
@@ -34,6 +37,7 @@ let {pub} port := (
   callers : list u32,
   places  : string,
   way     : u32,
+  agent   : agent,
 )
 
 // The addresses and the processes of a port, before anything else is known.
@@ -102,7 +106,6 @@ let described :
           called  := "",
           project := "",
           branch  := "",
-          apart   := true,
           network := wide,
           age     := 0,
           started := "",
@@ -110,11 +113,16 @@ let described :
           callers := callers,
           places  := places,
           way     := way,
+          agent   := no_server,
         )
       | some p -> (
         let (project, branch) := git.of (string.view p.folder);
-        let what := whats full  processes "${p.what}" (ref b.pids);
-        let name := whats short processes "${p.name}" (ref b.pids);
+        let what  := whats full  processes "${p.what}" (ref b.pids);
+        let name  := whats short processes "${p.name}" (ref b.pids);
+        let apart := ¬(p.runtime ∨ 0 < text.byte_len (string.view project));
+        let agent := match apart with
+          | true  -> no_server
+          | false -> agent_above 30 p.parent processes;
         port (
           number  := b.number,
           pid     := first,
@@ -127,7 +135,6 @@ let described :
           called  := "${p.called}",
           project := label.clean (string.view project),
           branch  := label.clean (string.view branch),
-          apart   := ¬(p.runtime ∨ 0 < text.byte_len (string.view project)),
           network := wide,
           age     := p.age,
           started := "${p.started}",
@@ -135,9 +142,26 @@ let described :
           callers := callers,
           places  := places,
           way     := way,
+          agent   := agent,
         )
       )
   )
+
+// Whether a port belongs to a program with neither a project nor a runtime.
+let {pub} is_apart : ref port -> bool :=
+  | p -> match p.agent with
+    | no_server -> true
+    | _         -> false
+
+// The nearest agent among the parents of a process. The number ends a circle, which one
+// snapshot cannot have.
+let agent_above : u32 -> u32 -> ref (list process) -> agent :=
+  | 0 _ _ -> nobody
+  | left pid processes -> match find pid processes with
+    | none   -> nobody
+    | some p -> match p.agent with
+      | nobody -> agent_above (left - 1) p.parent processes
+      | found  -> found
 
 let {pub} find : u32 -> ref {r} (list process) -> option (ref {r} process) :=
   | _ nil -> none

@@ -15,6 +15,7 @@ let env.core.(
 let env.std.(fs, fs.path, list, list.(cons, list, nil), num.u32, text, text.ascii, vec)
 let env.(label, lsof)
 
+// agent says that this is Claude Code or Codex itself.
 // what is the script with its --name, or the program. name is short: the script without
 // its ending, or the folder that tells it from others of its kind. script and file are the
 // name and the path of the script, and called is the value of --name, each "" without one.
@@ -31,6 +32,15 @@ let {pub} process := (
   runtime : bool,
   app     : bool,
   folder  : string,
+  agent   : agent,
+)
+
+// Who has started a server. no_server stands for a port of an app, where nobody asks.
+let {pub} agent := (
+  | no_server
+  | nobody
+  | claude
+  | codex
 )
 
 // Each line of ps, with the name and the working directory that lsof knows.
@@ -86,13 +96,9 @@ let made :
   u32 -> u32 -> u32 -> str -> str -> ref (list lsof.process) ->
     process / alloc, diverge, fail oom, fs.read, state :=
   | pid parent age started command nil -> (
-    let (first, _) := word command;
-    let name :=
-      first
-        |> path.name
-        |> text.trim_start;
-    let what := label.clean (text.drop_start "-" name |> or_text name);
-    let name := "${what}";
+    let what  := label.clean (first_name command);
+    let name  := "${what}";
+    let agent := agent_called (string.view what);
     process (
       pid     := pid,
       parent  := parent,
@@ -106,6 +112,7 @@ let made :
       runtime := false,
       app     := false,
       folder  := "",
+      agent   := agent,
     )
   )
   | pid parent age started command (cons (p, _)) when p.pid = pid -> (
@@ -120,23 +127,56 @@ let made :
     let own    := label.clean (string.view own);
     let script := label.clean (path.name (string.view ran.file));
     let called := label.clean (string.view ran.called);
+    let short  := short (string.view own) (string.view ran.file);
+    let agent  :=
+      agent_called (string.view short)
+        |> or_agent (agent_called (first_name command))
+        |> or_agent (agent_called (string.view p.name));
     process (
       pid     := pid,
       parent  := parent,
       age     := age,
       started := "${started}",
       what    := whole (string.view own) (string.view script) (string.view called),
-      name    := short (string.view own) (string.view ran.file),
+      name    := short,
       script  := script,
       file    := ran.file,
       called  := called,
       runtime := runtime,
       app     := app,
       folder  := "${folder}",
+      agent   := agent,
     )
   )
   | pid parent age started command (cons (_, rest)) ->
     made pid parent age started command rest
+
+// The name of the program as its first argument has it. A shell has a - there.
+let first_name : str -> str :=
+  | command -> (
+    let (first, _) := word command;
+    let name := text.trim_start (path.name first);
+    text.drop_start "-" name |> or_text name
+  )
+
+// An agent is known by any of its names, since the file of the program can be called after
+// its version. The app Claude is another program, and its name starts with a capital.
+let agent_called : str -> agent :=
+  | "claude"      -> claude
+  | "claude-code" -> claude
+  | "codex"       -> codex
+  | _             -> nobody
+
+let or_agent : agent -> agent -> agent :=
+  | nobody spare -> spare
+  | found _      -> found
+
+// The mark of a server that an agent has started, or "".
+let {pub} by : agent -> str :=
+  | no_server -> ""
+  | nobody    -> ""
+  | claude    -> "by Claude"
+  | codex     -> "by Codex"
 
 let or_text : str -> option str -> str :=
   | spare none    -> spare

@@ -40,8 +40,10 @@ let {pub} text_in : str -> string / alloc, fail oom, fs.read :=
         | err _   -> ""
   )
 
-// A line that is not whole counts as none. The last one is whole only with its line break,
-// since half an outcome or half a title would look like another one.
+// A line that is not whole counts as none, and columns behind the title are not read, since
+// another version of this program can have written them. The last line is whole only with
+// its line break, since half an outcome or half a title would look like another one. The
+// start stays as ps prints it, with two blanks before a day below 10, and is never shown.
 let {pub} read : str -> list entry / alloc, diverge, fail oom, state :=
   | source -> match text.cut_last "\n" source with
     | none            -> nil
@@ -52,14 +54,15 @@ let with_line : list entry -> str -> list entry / alloc, diverge, fail oom, stat
     let (port, rest) := field line;
     let (pid, rest) := field rest;
     let (started, rest) := field rest;
-    let (outcome, title) := text.cut "\t" rest |> option.or_value ("", "");
+    let (outcome, rest) := text.cut "\t" rest |> option.or_value ("", "");
+    let (title, _) := field rest;
     match (u32.parse port, u32.parse pid, outcome) with
       | (_, _, "") -> found
       | (ok port, ok pid, _) -> (
         let new := entry (
           port    := port,
           pid     := pid,
-          started := label.clean started,
+          started := "${started}",
           outcome := label.clean outcome,
           title   := label.clean title,
         );

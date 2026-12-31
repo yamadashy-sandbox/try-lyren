@@ -8,7 +8,7 @@ let env.core.(
   option.(none, some),
   text.(str, string),
 )
-let env.std.(fmt, list, list.(cons, list, nil), text)
+let env.std.(list, list.(cons, list, nil), text)
 let env.(ask, command.(process), label, ports, ports.(port), words)
 
 let {pub} shown :
@@ -61,8 +61,11 @@ let address_lines : ref port -> ref ask.answer -> string / alloc, fail oom :=
 
 // A fact that is not there has no line.
 let line : str -> str -> string / alloc, fail oom :=
-  | _ ""       -> ""
-  | name value -> "  ${fmt.left 13 "${name}"}${value}\n"
+  | _ "" -> ""
+  | name value -> (
+    let gap := text.repeat (13 - str.len name) " ";
+    "  ${name}${gap}${value}\n"
+  )
 
 let number_after : string -> ref u32 -> string / alloc, fail oom :=
   | "" n     -> "${u32 n}"

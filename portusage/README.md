@@ -8,15 +8,15 @@ $ portusage
 shop/fix-cart                                              18m
   ● 3000       Cart - Shop           vite.js      ← Google Chrome
     3001  LAN  api                   server.ts    ← Cart - Shop
-    3002       search                server.ts
+    3002       search                server.ts   by Claude
 
 shop                                                        3d
-    worker.ts  mail 4710  print 4711  stock 4712 LAN
+    worker.ts  mail 4710  print 4711  stock 4712 LAN   by Codex
 
 apps
     Music Box ●8090 LAN, 8091   notes 6001
 
-● opens in a browser    LAN open to other devices
+● opens in a browser    LAN open to other devices    by Claude/Codex started by that agent
 $ portusage 3001
 3001  server.ts
 
@@ -44,24 +44,30 @@ $ portusage 3001
   `index` says little, so the folder of the script stands for it, but not `src` or `dist`.
 - **Behind it** stand the script with the value of its `--name`, and after the arrow the
   programs that are connected at this moment.
+- **by Claude** or **by Codex** stands at a server if Claude Code or Codex is among the parents of
+  its process, the nearest one if there are two. The names of the programs tell that, not
+  their environment. Without a mark nothing is known: somebody has started the server by
+  hand, or the program that did has ended, so that the parents stop at launchd. The apps have
+  none.
 - **The age** is that of the process. It stands in the title if all rows have the same.
 - **LAN.** The port accepts connections from outside. That does not say that a firewall lets
   them through, and a port without it can still be passed on by a proxy or a VPN.
-- **One line for many.** Three rows or more of one script without a page share a line, without
-  their users.
+- **One line for many.** Three rows or more of one script and one mark without a page share a
+  line, without their users.
 
 `portusage 3001` says the rest: why there is no page, `not web` or `no answer` within 0.8
 seconds, and a user that is `unknown`, as one of another user of this Mac, or an `other
 device`. Ports of other users are missing, since lsof does not show them without sudo.
 
 The output takes 100 columns at most. In a narrow terminal the script goes first and then
-the users. Colors are those of the terminal, and there are none in a pipe or with `NO_COLOR`.
+the users. A terminal that has no size, or less than 40 columns, counts as one of 100. Colors
+are those of the terminal, and there are none in a pipe or with `NO_COLOR`.
 
 **Asking for a page is a request**, and some servers start something on their first one. So
 each process is asked once, and the answer stays in `~/Library/Caches/portusage/answers`, a
 file for the user alone: port, pid, start, outcome and title. A server without a page is
 asked again until it is 30 seconds old. `portusage 3001` always asks. An entry goes when its
-process is gone.
+process is gone. Unknown lines and further columns are not read.
 
 ## Build and test
 
@@ -122,6 +128,9 @@ They do not guarantee:
   Halves work, tried with 240.
 - A native build refuses `list.at` for a list of records (N38) and a pattern that takes a
   list out of a record.
+- A record of one more field than the 19 of `port` makes the native build stop with "Out of
+  fuel after 75 billion steps", though the whole program is small enough. So the mark and
+  whether a port belongs to an app share a field.
 - `list.sort` of a record with 19 fields makes the native build stop with "Out of fuel after
   75 billion steps". Sorting before the record is made works.
 - One program may have 720,896 bytes of generated code (N39), and this one is near that. A

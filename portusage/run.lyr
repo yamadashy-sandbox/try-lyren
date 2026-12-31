@@ -88,15 +88,17 @@ let text_of_lsof : () -> result string u32 / alloc, async, fail oom, process :=
       | err cause    -> err cause
   )
 
-// The columns of the terminal, or none if there is no terminal. Then nothing starts.
+// The columns of the terminal, or none if there is no terminal. Then nothing starts. One
+// whose size nobody has set says 0. Less than 40 have no room for a row, so they count as
+// unknown too.
 let {pub} columns : () -> option u32 / alloc, async, fail oom, process :=
   | () -> match process.output (size ()) with
     | err _    -> none
     | ok ended -> match text.cut " " (text.trim (string.view ended.text)) with
       | none -> none
       | some (_, digits) -> match u32.parse digits with
-        | ok n  -> some n
-        | err _ -> none
+        | ok n when 39 < n -> some n
+        | _                -> none
 
 // Whether the output goes to a terminal and nobody has asked for a plain one. test has
 // the output of this program, and ends with 0 if that is a terminal.
