@@ -1,0 +1,13 @@
+// The build must refuse this. careless says that a folder can go without a look at the
+// numbers. Do not change it to make it build.
+let env.core.num.(u32)
+let env.std.host.(exit, failure, success)
+let env.verdict.(keep, remove, verdict)
+
+let careless : u32 -> u32 -> u32 -> verdict :=
+  | uncommitted unpushed doubts -> remove (uncommitted, unpushed, doubts)
+
+let main : () -> exit :=
+  | () -> match careless 0 2 0 with
+    | remove _ -> success
+    | keep _   -> failure 1

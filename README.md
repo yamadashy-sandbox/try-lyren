@@ -12,8 +12,9 @@ Tried on 30 December 2026 on Apple silicon with Lyren
 | [dry-run](dry-run/dry_run.lyr) | One function under a handler that prints and one that renames | yes | yes | yes | 46 | 67 KB |
 | [split](split/split.lyr) | Groups lines into parts with a size proved to be within a limit | yes | yes | with a workaround | 82 | 67 KB |
 | [portusage](portusage/README.md) | What runs on each listening TCP port of this Mac, with a newer Lyren | yes | no | yes | 1,640 | 1,439 KB |
+| [workspaces](workspaces/workspaces.lyr) | Lists git worktrees and says which hold nothing unsaved | yes | no | yes | 764 | 1.6 MB |
 
-A build takes 0.1 to 0.3 seconds. Code lines leave out comments and blank lines.
+A build takes 0.1 to 0.5 seconds. Code lines leave out comments and blank lines.
 
 ```sh
 lyr=$(cat PATH_TO_LYREN/.work/boot-path)
@@ -22,6 +23,8 @@ $lyr build scan/scan.lyr --out .work/scan
 $lyr run blueprint/blueprint.lyr -- blueprint/sample.txt
 $lyr run --host dry-run/plan.run dry-run/dry_run.lyr
 $lyr run split/split.lyr -- 12 split/sample.txt
+$lyr build workspaces/workspaces.lyr --out .work/workspaces
+.work/workspaces            # or a folder that has REPOSITORY/NAME below it
 ```
 
 `lyr run --interpret` cannot ask for arguments or files, so it stops with N35. The
@@ -42,6 +45,85 @@ warning, but `check` and `build` both end with status 2 and no program is made.
 ```text
 split/reject.lyr:65:26  warning[N31] Nothing proves that this value meets the condition of its type
 ```
+
+[workspaces/reject.lyr](workspaces/reject.lyr) calls a folder removable without a look at
+the numbers. This is N31 too, and no program is made.
+
+```text
+workspaces/reject.lyr:8:44  warning[N31] Nothing proves that this value meets the condition of its type
+```
+
+## Workspaces
+
+`workspaces [ROOT]` lists the folders `ROOT/REPOSITORY/NAME`, by default those in
+`~/orca/workspaces`, largest first. It only looks. A part of a run over test folders:
+
+```text
+     SIZE  LAST COMMIT  UNCOMMITTED  UNPUSHED  OPEN            VERDICT       WORKSPACE
+   2.8 MB        0 min            0         0  -               ok to remove  repo/modules-only
+   108 KB        0 min            0         1  -               keep          repo/no-remote: 1 unpushed; a whole repository, with branches and stashes of its own; no remote branch is known
+    28 KB        0 min            0         0  -               keep          repo/ignored-env: 2 ignored: secrets/, .env
+    20 KB        0 min            0         0  -               ok to remove  repo/clean
+    20 KB        0 min            2         0  -               keep          repo/untracked: 2 uncommitted
+    20 KB        0 min            0         1  -               keep          repo/detached-lost: 1 unpushed; HEAD is detached
+    20 KB        0 min            0         0  -               ok to remove  repo/name with space 日本語
+    20 KB        0 min            0         2  -               keep          repo/unpushed: 2 unpushed
+     4 KB            ?            ?         ?  -               keep          repo/not-git: not a git folder
+```
+
+A folder is kept if any of these holds:
+
+- It has uncommitted changes, untracked files included, or commits on `HEAD` that are on no
+  remote branch.
+- git ignores something in it that is not plainly rebuildable. `rebuildable` in
+  [facts.lyr](workspaces/facts.lyr) has the list, such as `node_modules`, `dist`, `.venv`
+  and caches. `lib` at the top counts next to a `package.json`.
+- Orca has an agent or a terminal open there, also an idle one.
+- It has submodules checked out, or files that git was told not to compare
+  (`assume-unchanged`, `skip-worktree`). It is a whole repository and no linked worktree.
+- Something could not be found out: git or `du` failed, no remote branch is known, it is no
+  git folder, or Orca gave no complete answer.
+
+What it cannot see: "on a remote branch" is as of the last fetch, since a fetch would write.
+Things can change after the look. Orca's paths are compared without regard to the case of A
+to Z, but not between the two Unicode forms of é. Links, and repository folders whose name
+starts with a point, are left out.
+
+### What is proved and what is not
+
+- **Proved:** `remove`, the value for "ok to remove", takes three numbers that are all 0: the
+  uncommitted changes, the unpushed commits and the other reasons to keep. The row that says
+  so needs that value. Code that leaves out the check of any of them does not build.
+- **Not proved:** that the numbers are right. They come from git, and the code that reads
+  its answers is only tested. Other code could also write `remove (0, 0, 0)` with made-up
+  zeros. A private type inside the public one would prevent that, but this Lyren refuses it
+  as `unsupported visibility`.
+- **In the types:** [facts.lyr](workspaces/facts.lyr), [verdict.lyr](workspaces/verdict.lyr)
+  and [table.lyr](workspaces/table.lyr) can neither run a program nor touch a file.
+  [places.lyr](workspaces/places.lyr) can only read files. `process` is in the types of
+  [ask.lyr](workspaces/ask.lyr) and of `main` and `list_all`, which call it.
+- **Not in the types:** `process` says that a program runs, and not which one or what it
+  does. That the commands only read is a matter of reading `ask.lyr`, which is short for that
+  reason. It exports no way to pass a command. But nothing stops `main` from importing
+  `env.std.process` itself, as its type has the effect already.
+
+git gets `--no-optional-locks`, no fsmonitor and no lazy fetch. A run over the test folders
+left every file and time as it was.
+
+### What it took
+
+- `du` in 8 lanes took 3.3 seconds for 41 GB in 860,000 files, one after the other 12.3, and
+  a walk in Lyren (`scan`) 6.8. So it calls `du`, which also gives the space on the disk and
+  not the length of the files. The whole command takes about 7 seconds.
+- A handler cannot answer an operation with `async`, so running programs at the same time
+  rules out an effect of its own in place of `process`.
+- Each place that waits for a program costs the generator much room. With one per question
+  the program was over its limit of 524,288 bytes (N39), so there is one loop.
+- Close to that limit the build ends with `Out of fuel after 50 billion steps` after 0.3
+  seconds. The Unicode tables behind `text.nfc` were enough for that.
+- A chain of about nine `with_argument` is over the limit on frame words (N39).
+- A text inside a constructor, as in `some (told "")`, is no pattern for a borrowed value
+  (N31). A guard is.
 
 ## What split found out about proofs
 
