@@ -1,0 +1,81 @@
+// The folders two levels below the root, and what stands in each. The rows allow fs.read
+// alone, so nothing here can change a file.
+let env.core.(
+  bool.(bool),
+  effect.(fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  num.(u32),
+  result.(err, ok, result),
+  text.(str, string),
+)
+let env.std.(fs, fs.path, host.(io_error, missing), list, list.(cons, list, nil), text)
+
+// linked is a worktree, whose commits and branches live elsewhere. whole is a repository of
+// its own, which would go with the folder.
+let {pub} git := (
+  | linked
+  | whole
+  | absent
+  | hidden
+)
+
+let {pub} place := (
+  path       : string,
+  name       : string,
+  git        : git,
+  package    : bool,
+  submodules : bool,
+)
+
+// The places, and how many folders of repositories could not be read.
+let {pub} found := (
+  places : list place,
+  missed : u32,
+)
+
+let {pub} under : ref string -> result found io_error / fs.read, alloc, fail oom :=
+  | root -> match fs.read_dir root with
+    | err cause -> err cause
+    | ok names  ->
+      ok (fs.entries (repository root) (found (places := nil, missed := 0)) names)
+
+// Names with a point in front are left out, since Orca keeps its own things there.
+let repository :
+  ref string -> found -> fs.file_type -> str -> found / fs.read, alloc, fail oom :=
+  | root so_far fs.directory name when ¬(text.starts "." name) -> (
+    let here := path.join name (string.view root);
+    match fs.read_dir here with
+      | err _    -> found (places := so_far.places, missed := so_far.missed + 1)
+      | ok names -> (
+        let more := fs.entries (workspace here name) so_far.places names;
+        found (places := more, missed := so_far.missed)
+      )
+  )
+  | _ so_far _ _ -> so_far
+
+let workspace :
+  ref string -> str -> list place -> fs.file_type -> str ->
+    list place / fs.read, alloc, fail oom :=
+  | folder repo places fs.directory name -> (
+    let here := path.join name (string.view folder);
+    let one  := place (
+      path       := "${here}",
+      name       := "${repo}/${name}",
+      git        := git_at "${here}/.git",
+      package    := fs.exists "${here}/package.json",
+      submodules := fs.exists "${here}/.gitmodules",
+    );
+    cons (one, places)
+  )
+  | _ _ places _ _ -> places
+
+let git_at : ref string -> git / fs.read :=
+  | path -> match fs.symlink_metadata path with
+    | err missing -> absent
+    | err _       -> hidden
+    | ok known -> match known.kind with
+      | fs.file -> linked
+      | _       -> whole
+
+let env.module := env.places

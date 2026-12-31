@@ -1,0 +1,388 @@
+// What the answers of the programs mean. Nothing here has an effect on the machine, as the
+// types say, so all of it can be tried with made-up answers.
+let env.ask
+let env.ask.(answer, answer_to, failed, said, told)
+let env.core.(
+  bool.(bool, false, true),
+  effect.(attempt, fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  num.(i64, u32, u64),
+  option.(none, option, some),
+  result.(err, ok),
+  text.(str, string),
+)
+let env.places.(absent, hidden, linked, whole)
+let env.std.(
+  encoding.json,
+  encoding.json.(json),
+  list,
+  list.(cons, list, nil),
+  parse, text, text.ascii,
+)
+
+// The folders where Orca has something open, or why that is not known.
+let {pub} opened := (
+  | known   (list open_at)
+  | unknown string
+)
+
+let {pub} open_at := (
+  path : string,
+  what : string,
+)
+
+// All that the verdict depends on. A number is none if it could not be found out, and there
+// is a doubt then. A doubt is any reason to keep the folder besides the two numbers.
+let {pub} facts := (
+  name        : string,
+  kilobytes   : option u64,
+  last_commit : option u64,
+  uncommitted : option u32,
+  unpushed    : option u32,
+  open        : string,
+  doubts      : list string,
+)
+
+let numeral : str -> option u64 :=
+  | digits -> match parse.natural 1000000000000000 (text.trim digits) with
+    | ok n  -> some n
+    | err _ -> none
+
+let small : str -> option u32 :=
+  | digits -> match parse.natural 4294967295 (text.trim digits) with
+    | ok n when n ≤ 4294967295 -> some (u32 n)
+    | _                        -> none
+
+// The number in front of the first gap.
+let leading : str -> str -> option u64 :=
+  | gap line -> match text.cut gap line with
+    | some (digits, _) -> numeral digits
+    | none             -> none
+
+// What git status said. whole means that the line with the commit was there.
+let status := (
+  whole    : bool,
+  detached : bool,
+  changes  : u32,
+  ignored  : u32,
+  names    : list string,
+)
+
+let read_status : bool -> str -> status / alloc, fail oom :=
+  | package printed ->
+    text.split "\u{0}" (add_entry package) (
+      status (
+        whole    := false,
+        detached := false,
+        changes  := 0,
+        ignored  := 0,
+        names    := nil
+      )
+    ) printed
+
+// Any line that is no header and no ignored file is a change, also one of a kind that this
+// does not know.
+let add_entry : bool -> status -> str -> status / alloc, fail oom :=
+  | _ s "" -> s
+  | package s line -> match text.drop_start "! " line with
+    | some path -> (
+      match rebuildable package path with
+        | true  -> s
+        | false ->
+          status (
+            whole    := s.whole,
+            detached := s.detached,
+            changes  := s.changes,
+            ignored  := s.ignored + 1,
+            names    := named s.ignored path s.names,
+          )
+    )
+    | none -> match text.starts "# " line with
+      | true  ->
+        status (
+          whole    := s.whole ∨ text.starts "# branch.oid " line,
+          detached := s.detached ∨ text.equal "# branch.head (detached)" line,
+          changes  := s.changes,
+          ignored  := s.ignored,
+          names    := s.names,
+        )
+      | false ->
+        status (
+          whole    := s.whole,
+          detached := s.detached,
+          changes  := s.changes + 1,
+          ignored  := s.ignored,
+          names    := s.names,
+        )
+
+// Three names are enough to know what they are about.
+let named : u32 -> str -> list string -> list string / alloc, fail oom :=
+  | n path names when n < 3 -> cons (plain path, names)
+  | _ _ names               -> names
+
+// A name can hold a line feed or what a terminal takes for a command.
+let {pub} plain : str -> string :=
+  | name -> (
+    let once := text.replace "\n" "?" name;
+    text.replace "\u{1b}" "?" (string.view once)
+  )
+
+// Whether an ignored path is in a folder that a build, an install or a cache makes again.
+// git ends the path of a folder with a slash. lib is only one next to a package.json, since
+// an ignored lib can also hold source by mistake.
+let {pub} rebuildable : bool -> str -> bool / alloc, fail oom :=
+  | package path -> (
+    let folders := text.parts "/" path;
+    (package ∧ text.starts "lib/" path) ∨ any_made folders ∨ litter path
+  )
+
+let any_made : ref (list string) -> bool :=
+  | names -> match names with
+    | cons (name, rest) -> (
+      match rest with
+        | nil -> false
+        | _   -> made (string.view name) ∨ any_made rest
+    )
+    | nil -> false
+
+let made : str -> bool :=
+  | "node_modules"  -> true
+  | "dist"          -> true
+  | "build"         -> true
+  | "target"        -> true
+  | "coverage"      -> true
+  | "venv"          -> true
+  | "__pycache__"   -> true
+  | "DerivedData"   -> true
+  | ".build"        -> true
+  | ".next"         -> true
+  | ".nuxt"         -> true
+  | ".svelte-kit"   -> true
+  | ".venv"         -> true
+  | ".tox"          -> true
+  | ".turbo"        -> true
+  | ".gradle"       -> true
+  | ".godot"        -> true
+  | ".nyc_output"   -> true
+  | ".cache"        -> true
+  | ".parcel-cache" -> true
+  | name            -> text.starts "." name ∧ text.ends "_cache" name
+
+let litter : str -> bool :=
+  | path ->
+    text.equal ".DS_Store" path
+      ∨ text.ends "/.DS_Store" path
+      ∨ text.ends ".pyc" path
+      ∨ text.ends ".tsbuildinfo" path
+
+// Files that git was told not to compare: a small letter stands for assume-unchanged, and S
+// for skip-worktree.
+let unwatched : str -> u32 :=
+  | printed -> text.split "\u{0}" (
+    | (n : u32) (line : str) -> match str.get 0 line with
+      | some 83            -> n + 1
+      | some c when 96 < c -> n + 1
+      | _                  -> n
+  ) 0 printed
+
+// Each line of git submodule status starts with - if that one is not checked out.
+let checked_out : str -> u32 :=
+  | printed -> text.lines (
+    | (n : u32) (line : str) -> match str.get 0 line with
+      | none    -> n
+      | some 45 -> n
+      | _       -> n + 1
+  ) 0 printed
+
+// The answer in a form that reads well. It is empty if there was none.
+let heard : option (ref answer) -> str :=
+  | reply -> match reply with
+    | some (told printed) -> string.view printed
+    | _                   -> ""
+
+let {pub} facts_of : ref opened -> ref said -> facts / alloc, fail oom :=
+  | open here -> (
+    let seen    := read_status here.place.package (heard (answer_to ask.changes here));
+    let changes := match seen.whole with
+      | true  -> some seen.changes
+      | false -> none;
+    let commits := small (heard (answer_to ask.unpushed here));
+    let what    := open_in open (string.view here.place.path);
+    let kept    := (
+      repository_doubts here nil
+        |> detached_doubt seen.detached commits
+        |> count_doubts "unpushed commits" commits here
+        |> count_doubts "uncommitted changes" changes here
+    );
+    let doubts := size_doubts (answer_to ask.size here) (
+      open_doubts what (ignored_doubts seen kept)
+    );
+    facts (
+      name        := plain (string.view here.place.name),
+      kilobytes   := size_of (answer_to ask.size here),
+      last_commit := leading " " (heard (answer_to ask.last_commit here)),
+      uncommitted := changes,
+      unpushed    := commits,
+      open        := what,
+      doubts      := doubts,
+    )
+  )
+
+let size_of : option (ref answer) -> option u64 :=
+  | reply -> match reply with
+    | some (told printed) -> leading "\t" (string.view printed)
+    | _                   -> none
+
+let size_doubts : option (ref answer) -> list string -> list string / alloc, fail oom :=
+  | reply doubts -> match size_of reply with
+    | some _ -> doubts
+    | none -> cons ("its size is not known, so a part of it may be unreadable", doubts)
+
+let ignored_doubts : ref status -> list string -> list string / alloc, fail oom :=
+  | seen doubts -> match seen.ignored with
+    | 0 -> doubts
+    | n -> (
+      let names := text.join ", " seen.names;
+      let more  := match n with
+        | _ when 3 < n -> ", ..."
+        | _            -> "";
+      cons ("${n} ignored: ${names}${more}", doubts)
+    )
+
+// What git could not say or what it says nothing about.
+let repository_doubts : ref said -> list string -> list string / alloc, fail oom :=
+  | here doubts -> match here.place.git with
+    | absent -> cons ("not a git folder", doubts)
+    | hidden -> cons ("its .git cannot be read", doubts)
+    | whole  ->
+      cons (
+        "a whole repository, with branches and stashes of its own",
+        answer_doubts here doubts
+      )
+    | linked -> answer_doubts here doubts
+
+// Commits of a branch stay in the repository that the worktree belongs to. These do not.
+let detached_doubt :
+  bool -> option u32 -> list string -> list string / alloc, fail oom :=
+  | true (some n) doubts when 0 < n -> cons ("HEAD is detached", doubts)
+  | _ _ doubts -> doubts
+
+let count_doubts :
+  str -> option u32 -> ref said -> list string -> list string / alloc, fail oom :=
+  | what number here doubts -> match (number, here.place.git) with
+    | (some _, _)    -> doubts
+    | (none, absent) -> doubts
+    | (none, hidden) -> doubts
+    | (none, _)      -> cons ("${what} not known, git did not say", doubts)
+
+let answer_doubts : ref said -> list string -> list string / alloc, fail oom :=
+  | here doubts ->
+    doubts
+      |> unless_told "the marks of its files" (answer_to ask.marks here)
+      |> unwatched_doubt (unwatched (heard (answer_to ask.marks here)))
+      |> submodule_doubts here
+      |> remote_doubts (answer_to ask.remote_branch here)
+
+let unless_told :
+  str -> option (ref answer) -> list string -> list string / alloc, fail oom :=
+  | what reply doubts -> match reply with
+    | some (failed why) -> cons ("${what} are not known, since ${why}", doubts)
+    | _                 -> doubts
+
+let unwatched_doubt : u32 -> list string -> list string / alloc, fail oom :=
+  | 0 doubts -> doubts
+  | n doubts -> cons ("files that git was told not to compare: ${n}", doubts)
+
+let submodule_doubts : ref said -> list string -> list string / alloc, fail oom :=
+  | here doubts -> match checked_out (heard (answer_to ask.submodules here)) with
+    | 0 -> unless_told "its submodules" (answer_to ask.submodules here) doubts
+    | n -> cons ("submodules checked out, not looked into: ${n}", doubts)
+
+let remote_doubts :
+  option (ref answer) -> list string -> list string / alloc, fail oom :=
+  | reply doubts -> match reply with
+    | some (told printed) when str.len (string.view printed) = 0 ->
+      cons ("no remote branch is known", doubts)
+    | _ -> unless_told "its remote branches" reply doubts
+
+let open_doubts : ref string -> list string -> list string / alloc, fail oom :=
+  | what doubts -> match string.view what with
+    | "-" -> doubts
+    | "?" -> cons ("Orca did not say if something is open", doubts)
+    | _   -> cons ("open in Orca: ${what}", doubts)
+
+// What Orca has open in a folder or below it, - for nothing and ? if that is not known.
+let open_in : ref opened -> str -> string / alloc, fail oom :=
+  | open path -> match open with
+    | unknown _   -> "?"
+    | known spots -> (
+      let mine  := folded path;
+      let below := "${mine}/";
+      list.look (
+        | (found : string) (one : ref open_at) -> (
+          let theirs := string.view one.path;
+          let here   := text.equal theirs (string.view mine);
+          match here ∨ text.starts (string.view below) theirs with
+            | true  -> "${one.what}"
+            | false -> found
+        )
+      ) "-" spots
+    )
+
+// The disk takes A for a, so the comparison does too.
+let folded : str -> string / alloc, fail oom :=
+  | path -> ascii.lower path
+
+// The answer counts only if it has every worktree.
+let {pub} opened_of : ref answer -> opened / alloc, fail oom :=
+  | reply -> match reply with
+    | failed why   -> unknown "${why}"
+    | told printed ->
+      match with (attempt json.problem) (json.parse (string.view printed)) with
+        | err what  -> unknown "its answer ${json.message what}"
+        | ok answer -> match json.find "/result/truncated" answer with
+          | some (json.flag false) -> spots_in answer
+          | _                      -> unknown "its answer is not complete"
+
+let spots_in : ref json -> opened / alloc, fail oom :=
+  | answer -> match json.find "/result/worktrees" answer with
+    | some (json.items rows) -> known (list.look add_spot nil rows)
+    | _                      -> unknown "its answer has no worktrees"
+
+let add_spot : list open_at -> ref json -> list open_at / alloc, fail oom :=
+  | spots row -> match (json.member "path" row, what_is_open row) with
+    | (some (json.text path), some what) ->
+      cons (open_at (path := folded (string.view path), what := what), spots)
+    | _                                  -> spots
+
+// ? if the row does not have what this looks for.
+let what_is_open : ref json -> option string :=
+  | row -> match (json.member "agents" row, terminals row) with
+    | (some (json.items nil),    some false) -> none
+    | (some (json.items nil),    some true)  -> some "terminal"
+    | (some (json.items agents), some _)     -> (
+      match list.any working agents with
+        | true  -> some "agent, working"
+        | false -> some "agent, idle"
+    )
+    | _                                      -> some "?"
+
+let working : ref json -> bool :=
+  | agent -> match json.member "state" agent with
+    | some (json.text state) when text.equal "done" (string.view state) -> false
+    | _                                                                 -> true
+
+let terminals : ref json -> option bool :=
+  | row ->
+    match (json.member "liveTerminalCount" row, json.member "hasAttachedPty" row) with
+      | (some (json.whole 0), some (json.flag false)) -> (
+        match json.member "unverifiableTerminalCount" row with
+          | some (json.whole 0) -> some false
+          | some (json.whole _) -> some true
+          | _                   -> none
+      )
+      | (some (json.whole _), some (json.flag _))     -> some true
+      | _                                             -> none
+
+let env.module := env.facts

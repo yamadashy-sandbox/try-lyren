@@ -1,0 +1,97 @@
+// workspaces [ROOT] lists the folders ROOT/REPOSITORY/NAME, by default those of Orca, and
+// says of each whether it could be removed, and if not, why. It only looks.
+let env.ask
+let env.ask.(answer, failed, said, told)
+let env.core.(
+  effect.(fail, log),
+  failure.(oom),
+  mem.(alloc, ref),
+  num.(u32, u64),
+  option.(none, some),
+  result.(err, ok, result),
+  task.(async),
+  text.(string),
+)
+let env.facts
+let env.facts.(facts_of, opened, unknown)
+let env.places
+let env.std.(
+  fs,
+  host.(argument, exit, failure, reason, success, warn),
+  io.(println),
+  list,
+  list.(cons, list, nil),
+  parse, text,
+)
+let env.table
+let env.table.(row)
+let env.verdict.(judge)
+
+// So many folders are looked at together.
+let lanes : u32 := 8
+
+let main : () -> exit / alloc, async, fail oom, fs.read, io, log, process :=
+  | () -> match argument 0 with
+    | some root -> list_all root
+    | none -> match ask.home () with
+      | failed why -> (
+        warn why;
+        failure 1
+      )
+      | told home  -> list_all "${text.trim (string.view home)}/orca/workspaces"
+
+let list_all : string -> exit / alloc, async, fail oom, fs.read, io, log, process :=
+  | given -> match fs.canonicalize given with
+    | err cause -> (
+      warn "${given}: ${reason cause}";
+      failure 1
+    )
+    | ok root   -> match places.under root with
+      | err cause -> (
+        warn "${root}: ${reason cause}";
+        failure 1
+      )
+      | ok found  -> (
+        let open := facts.opened_of (ask.orca ());
+        let now  := seconds (ask.now ());
+        let all  := ask.look_at lanes found.places;
+        report now open all;
+        ended found.missed
+      )
+
+let seconds : answer -> u64 :=
+  | told printed -> (
+    match parse.natural 1000000000000 (text.trim (string.view printed)) with
+      | ok n  -> n
+      | err _ -> 0
+  )
+  | failed _     -> 0
+
+let report : u64 -> ref opened -> list said -> () / alloc, fail oom, io, log :=
+  | now open all -> (
+    match open with
+      | unknown why -> warn "It is not known what is open in Orca: ${why}"
+      | _           -> ();
+    let rows := table.largest_first (
+      list.look (
+        | (done : list row) (one : ref said) -> cons (judged open one, done)
+      ) nil all
+    );
+    println (table.heading ());
+    list.each (| (r : ref row) -> println (table.shown now r)) rows;
+    println (table.total rows)
+  )
+
+let judged : ref opened -> ref said -> row / alloc, fail oom :=
+  | open one -> (
+    let known := facts_of open one;
+    let what  := judge known;
+    row (facts := known, verdict := what)
+  )
+
+let ended : u32 -> exit / io :=
+  | 0 -> success
+  | n -> (
+    warn "${n} folders could not be read, so their workspaces are missing";
+    failure 1
+  )

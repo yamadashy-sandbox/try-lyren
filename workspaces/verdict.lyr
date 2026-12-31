@@ -1,0 +1,47 @@
+// Whether a folder can go. The build refuses a remove without a check of all three numbers.
+let env.core.(
+  effect.(fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  num.(u32),
+  option.(none, option, some),
+  proof.(refine),
+  text.(string),
+)
+let env.facts.(facts)
+let env.std.(list, list.(cons, list, nil))
+
+// Uncommitted changes, commits on no remote branch, and other reasons to keep the folder.
+let {pub} clear := refine (u32, u32, u32) (
+  | (uncommitted, unpushed, doubts) -> (uncommitted = 0) ∧ (unpushed = 0) ∧ (doubts = 0)
+)
+
+let {pub} verdict := (
+  | remove clear
+  | keep   (list string)
+)
+
+let {pub} judge : ref facts -> verdict / alloc, fail oom :=
+  | f -> match (f.uncommitted, f.unpushed) with
+    | (some a, some b) -> decide a b (list.size f.doubts) f
+    | _                -> keep (reasons f)
+
+let decide : u32 -> u32 -> u32 -> ref facts -> verdict / alloc, fail oom :=
+  | a b c _ when (a = 0) ∧ (b = 0) ∧ (c = 0) -> remove (a, b, c)
+  | _ _ _ f -> keep (reasons f)
+
+let reasons : ref facts -> list string / alloc, fail oom :=
+  | f -> (
+    let others := list.look (
+      | (done : list string) (one : ref string) -> cons ("${one}", done)
+    ) nil f.doubts;
+    counted "uncommitted" f.uncommitted (
+      counted "unpushed" f.unpushed (list.reverse others)
+    )
+  )
+
+let counted : string -> option u32 -> list string -> list string / alloc, fail oom :=
+  | what (some n) rest when 0 < n -> cons ("${n} ${what}", rest)
+  | _ _ rest -> rest
+
+let env.module := env.verdict

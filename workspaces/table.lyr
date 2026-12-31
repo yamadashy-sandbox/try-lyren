@@ -1,0 +1,110 @@
+// The rows and the total, as text.
+let env.core.(
+  arith.(div, mod),
+  effect.(fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  num.(u32, u64),
+  option.(none, option, some),
+  text.(string),
+)
+let env.facts.(facts)
+let env.std.(
+  cmp.(equal, greater, less, ordering),
+  fmt, list,
+  list.(cons, list, nil),
+  option, text,
+)
+let env.verdict.(clear, keep, remove, verdict)
+
+let {pub} row := (
+  facts   : facts,
+  verdict : verdict,
+)
+
+let {pub} largest_first : list row -> list row / alloc, fail oom :=
+  | rows ->
+    list.sort (| (a : ref row) (b : ref row) -> larger (kilobytes a) (kilobytes b)) rows
+
+let larger : u64 -> u64 -> ordering :=
+  | a b when b < a -> less
+  | a b when a < b -> greater
+  | _ _            -> equal
+
+let kilobytes : ref row -> u64 :=
+  | r -> match r.facts.kilobytes with
+    | some n -> n
+    | none   -> 0
+
+let {pub} heading : () -> string :=
+  | () ->
+    line "SIZE" "LAST COMMIT" "UNCOMMITTED" "UNPUSHED" "OPEN" "VERDICT       WORKSPACE"
+
+let line : string -> string -> string -> string -> string -> string -> string :=
+  | size age changes commits open rest -> (
+    let front := "${fmt.right 9 size}  ${fmt.right 11 age}  ${fmt.right 11 changes}";
+    "${front}  ${fmt.right 8 commits}  ${fmt.left 14 open}  ${rest}"
+  )
+
+let {pub} shown : u64 -> ref row -> string / alloc, fail oom :=
+  | now r -> (
+    let f    := ref r.facts;
+    let size := match f.kilobytes with
+      | some n -> sized n
+      | none   -> "?";
+    let age := match f.last_commit with
+      | some at when at ≤ now -> aged (now - at)
+      | some _                -> "0 min"
+      | none -> "?";
+    let rest := judged (ref r.verdict) f;
+    line size age (count f.uncommitted) (count f.unpushed) "${f.open}" rest
+  )
+
+let judged : ref verdict -> ref facts -> string :=
+  | v f -> match v with
+    | remove proof -> may_go proof f
+    | keep why     -> "keep          ${f.name}: ${text.join "; " why}"
+
+// Only here does a row say that a folder can go, and only for a proof.
+let may_go : clear -> ref facts -> string :=
+  | _ f -> "ok to remove  ${f.name}"
+
+let count : option u32 -> string :=
+  | some n -> "${n}"
+  | none   -> "?"
+
+let sized : u64 -> string :=
+  | n when n < 1024    -> "${n} KB"
+  | n when n < 1048576 -> "${tenths (div (n * 10) 1024)} MB"
+  | n -> "${tenths (div (n * 10) 1048576)} GB"
+
+let tenths : u64 -> string :=
+  | n -> "${div n 10}.${mod n 10}"
+
+let aged : u64 -> string :=
+  | s when s < 3600   -> "${div s 60} min"
+  | s when s < 172800 -> "${div s 3600} h"
+  | s                 -> "${div s 86400} days"
+
+let sum := (
+  count : u32,
+  size  : u64,
+)
+
+let {pub} total : ref (list row) -> string :=
+  | rows -> (
+    let all  := list.look add (sum (count := 0, size := 0)) rows;
+    let free := list.look add_free (sum (count := 0, size := 0)) rows;
+    let kept := "${all.count - free.count} to keep (${sized (all.size - free.size)})";
+    "${fmt.right 9 (sized all.size)}  in ${all.count} workspaces: ${free.count} ok to remove (${sized free.size}), ${kept}"
+  )
+
+let add : sum -> ref row -> sum :=
+  | s r -> sum (count := s.count + 1, size := s.size + kilobytes r)
+
+let add_free : sum -> ref row -> sum :=
+  | s r -> match r.verdict with
+    | remove _ -> add s r
+    | keep _   -> s
+
+let env.module := env.table

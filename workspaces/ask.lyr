@@ -1,0 +1,196 @@
+// The only module that runs programs. A caller picks a question and a folder, and never a
+// program or an option. None of the commands changes anything.
+let env.core.(
+  bool.(bool, false, true),
+  effect.(fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  num.(u32),
+  option.(none, option, some),
+  result.(err, ok),
+  task.(async, future, join),
+  text.(str, string),
+)
+let env.places.(absent, hidden, place)
+let env.std.(
+  host.(command, program, reason, tool, with_argument, with_environment, with_variable),
+  list,
+  list.(cons, list, nil),
+  process, text,
+)
+
+// What a program printed, or why there is no answer.
+let {pub} answer := (
+  | told   string
+  | failed string
+)
+
+// What can be asked about a folder, in the order in which it is.
+let {pub} question := (
+  | size
+  | changes
+  | unpushed
+  | last_commit
+  | remote_branch
+  | marks
+  | submodules
+)
+
+let number_of : question -> u32 :=
+  | what -> match what with
+    | size          -> 0
+    | changes       -> 1
+    | unpushed      -> 2
+    | last_commit   -> 3
+    | remote_branch -> 4
+    | marks         -> 5
+    | submodules    -> 6
+
+let question_at : u32 -> question :=
+  | 0 -> size
+  | 1 -> changes
+  | 2 -> unpushed
+  | 3 -> last_commit
+  | 4 -> remote_branch
+  | 5 -> marks
+  | _ -> submodules
+
+// What was said about one folder: the answers in the order of the questions. Git is not
+// asked about a folder without it, nor for submodules if there is no list of them.
+let {pub} said := (
+  place   : place,
+  answers : list answer,
+)
+
+let {pub} answer_to : question -> ref {r} said -> option (ref {r} answer) :=
+  | what here -> list.at (number_of what) here.answers
+
+// Add the words of a text of this file. What comes from a caller is always one argument.
+let with_words : str -> command -> command :=
+  | words start ->
+    text.words (
+      | (made : command) (word : str) -> with_argument "${word}" made
+    ) start words
+
+// A lazy fetch would write objects, and a lock would write the index.
+let git : () -> command :=
+  | () ->
+    tool "git"
+      |> with_variable "GIT_NO_LAZY_FETCH" "1"
+      |> with_words "--no-optional-locks -c core.fsmonitor=false"
+
+// The folder is given to git as it is, so that git does not go up to a repository above it.
+let git_in : ref string -> str -> command :=
+  | path words ->
+    git ()
+      |> with_argument "--git-dir=${path}/.git"
+      |> with_argument "--work-tree=${path}"
+      |> with_words words
+
+let command_for : question -> ref string -> command :=
+  | what path -> match what with
+    | changes       -> git_in path status_words
+    | unpushed      -> git_in path "rev-list --count HEAD --not --remotes"
+    | last_commit   -> git_in path "rev-list --timestamp --max-count=1 HEAD"
+    | remote_branch -> git_in path "for-each-ref --count=1 refs/remotes"
+    | marks         -> git_in path "ls-files -v -z"
+    | submodules    -> submodules_in path
+    | size ->
+      program "/usr/bin/du"
+        |> with_words "-sk"
+        |> with_argument path
+
+let status_words :
+  str :=
+  "status --porcelain=v2 --branch -z --no-renames --untracked-files=all --ignored=matching --ignore-submodules=none"
+
+// This one wants to start in the folder.
+let submodules_in : ref string -> command :=
+  | path ->
+    git ()
+      |> with_words "-C"
+      |> with_argument path
+      |> with_words "submodule status"
+
+let heard : str -> command -> answer / async, process :=
+  | name start -> match process.output start with
+    | err cause -> failed "${name} gave no answer: ${reason cause}"
+    | ok ended  -> match ended.status with
+      | 0      -> told ended.text
+      | status -> failed "${name} ended with status ${status}"
+
+let questions_for : ref place -> u32 :=
+  | where -> match (where.git, where.submodules) with
+    | (absent, _) -> 1
+    | (hidden, _) -> 1
+    | (_, false)  -> 6
+    | (_, true)   -> 7
+
+// One loop, since each place that waits for a program costs the generator a lot of room.
+let answers :
+  u32 -> u32 -> ref place -> list answer ->
+    list answer / async, process, alloc, fail oom :=
+  | 0 _ _ done -> list.reverse done
+  | left at where done -> (
+    let name := match at with
+      | 0 -> "du"
+      | _ -> "git";
+    let one := heard name (command_for (question_at at) where.path);
+    answers (left - 1) (at + 1) where (cons (one, done))
+  )
+
+let copied : ref place -> place :=
+  | where ->
+    place (
+      path       := "${where.path}",
+      name       := "${where.name}",
+      git        := where.git,
+      package    := where.package,
+      submodules := where.submodules,
+    )
+
+let look : ref place -> said / async, process, alloc, fail oom :=
+  | where -> (
+    let all := answers (questions_for where) 0 where nil;
+    said (place := copied where, answers := all)
+  )
+
+// Look at all places, in so many lanes at the same time. Each lane takes every so-manyth.
+let {pub} look_at :
+  u32 -> ref (list place) -> list said / async, process, alloc, fail oom :=
+  | lanes places -> beside lanes lanes places
+
+let beside :
+  u32 -> u32 -> ref (list place) -> list said / async, process, alloc, fail oom :=
+  | 0 _ _ -> nil
+  | left lanes places -> (
+    let mine   := future (lane 4096 (left - 1) lanes places nil);
+    let others := future (beside (left - 1) lanes places);
+    match (join (mine, others)).await with
+      | (a, b) -> list.append a b
+  )
+
+let lane :
+  u32 -> u32 -> u32 -> ref (list place) -> list said ->
+    list said / async, process, alloc, fail oom :=
+  | 0 _ _ _ done -> done
+  | left at step places done -> match list.at at places with
+    | none       -> done
+    | some where -> lane (left - 1) (at + step) step places (cons (look where, done))
+
+// What Orca has open, as JSON.
+let {pub} orca : () -> answer / async, process :=
+  | () -> heard "orca" (tool "orca" |> with_words "worktree ps --limit 100000 --json")
+
+// The seconds since 1970. The clock of Lyren only knows how much time has passed.
+let {pub} now : () -> answer / async, process :=
+  | () -> heard "date" (program "/bin/date" |> with_argument "+%s")
+
+let {pub} home : () -> answer / async, process :=
+  | () -> heard "printenv" (
+    program "/usr/bin/printenv"
+      |> with_argument "HOME"
+      |> with_environment
+  )
+
+let env.module := env.ask
