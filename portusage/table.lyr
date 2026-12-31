@@ -1,0 +1,46 @@
+// Lays the rows out for a terminal with 80 columns.
+let env.core.(
+  bool.(false, true),
+  effect.(diverge, fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  num.(u32),
+  text.(str, string),
+)
+let env.std.(fmt, list, list.(list), num.u32, text, text.grapheme)
+let env.label
+
+let {pub} row := (
+  port    : string,
+  project : string,
+  page    : string,
+)
+
+let width : u32 := 80
+
+// A longer name of a project is cut, so that the page keeps half of the width.
+let widest : u32 := 30
+
+let {pub} shown : ref (list row) -> string / alloc, diverge, fail oom :=
+  | rows -> (
+    let second := list.look wider 7 rows;
+    let head   := row (port := "PORT", project := "PROJECT", page := "PAGE");
+    list.look (line second) (laid second (ref head)) rows
+  )
+
+let wider : u32 -> ref row -> u32 :=
+  | so_far r ->
+    grapheme.columns (string.view r.project)
+      |> u32.greatest so_far
+      |> u32.least widest
+
+let line : u32 -> string -> ref row -> string / alloc, diverge, fail oom :=
+  | second above r -> "${above}${laid second r}"
+
+let laid : u32 -> ref row -> string / alloc, diverge, fail oom :=
+  | second r -> (
+    let port    := "${r.port}" |> fmt.left 7;
+    let project := label.fit second (string.view r.project) |> fmt.left_cells (second + 2);
+    let page    := label.fit (width - 9 - second) (string.view r.page);
+    "${port}${project}${page}\n"
+  )

@@ -1,0 +1,156 @@
+// What a server has said, read from its bytes. The bytes may stop anywhere, since the
+// time for an answer can end within one. Nothing here has an effect on anything.
+let env.core.(
+  array.(slice),
+  bool.(bool, false, true),
+  effect.(diverge, fail, state),
+  failure.(oom),
+  mem.(alloc),
+  num.(u8, u32),
+  option.(none, option, some),
+  result.(err, ok),
+  text.(bytes, str, string),
+)
+let env.std.(num.u32, text)
+let env.(label, octets, octets.(find, here, part), title)
+
+let {pub} reply := (
+  | foreign
+  | titled string
+  | plain  string
+)
+
+// Bytes behind this offset are not read. A title stands near the start of a page.
+let {pub} most : u32 := 65536
+
+// How many bytes the answer is worth: 0 as long as nobody can tell. Only a page of HTML
+// can have a title, so of anything else the head is enough.
+let {pub} worth : bytes -> u32 / diverge :=
+  | data when !(speaks_http data) -> 1
+  | data -> match body_of data with
+    | none      -> 0
+    | some body -> match may_have_title (kind_of body data) with
+      | false -> 1
+      | true  -> match field "\ncontent-length:" body data with
+        | "" -> most
+        | digits -> match u32.parse digits with
+          | ok n when n < most -> body + n
+          | _                  -> most
+
+// Whether these bytes, or as many as there are, start an answer of HTTP.
+let speaks_http : bytes -> bool :=
+  | data -> match str.from_utf8 (part 0 (u32.least 5 (slice.len data)) data) with
+    | ok start -> text.starts start "HTTP/"
+    | err _    -> false
+
+// The offset behind the empty line that ends the head.
+let body_of : bytes -> option u32 / diverge :=
+  | data -> match find "\r\n\r\n" 0 data with
+    | some at -> some (at + 4)
+    | none    -> match find "\n\n" 0 data with
+      | some at -> some (at + 2)
+      | none    -> none
+
+// The value of a field of the head, or "" without one. The name stands with the line
+// feed before it and the colon behind it.
+let field : str -> u32 -> bytes -> str / diverge :=
+  | name body data -> match find name 0 data with
+    | some at when at < body -> (
+      let from := at + str.len name;
+      match find "\n" from data with
+        | none      -> ""
+        | some stop -> text.trim (as_text (part from stop data))
+    )
+    | _ -> ""
+
+let as_text : bytes -> str :=
+  | data -> match str.from_utf8 data with
+    | ok known -> known
+    | err _    -> ""
+
+let content := (
+  | html
+  | json
+  | words
+  | events
+  | image
+  | unnamed
+  | other
+)
+
+let kind_of : u32 -> bytes -> content / diverge :=
+  | body data -> named (str.bytes (field "\ncontent-type:" body data))
+
+let named : bytes -> content / diverge :=
+  | data when slice.len data = 0 -> unnamed
+  | data -> match (find "html" 0 data, find "json" 0 data) with
+    | (some _, _) -> html
+    | (_, some _) -> json
+    | _ -> match (here "text/event-stream" 0 data, here "text/" 0 data) with
+      | (true, _) -> events
+      | (_, true) -> words
+      | _ -> match here "image/" 0 data with
+        | true  -> image
+        | false -> other
+
+let may_have_title : content -> bool :=
+  | html    -> true
+  | unnamed -> true
+  | _       -> false
+
+// Whether the title is complete, asked only where a tag has just ended.
+let {pub} has_title : bytes -> bool / diverge :=
+  | data -> match body_of data with
+    | none      -> false
+    | some body -> match title.find_title body data with
+      | some _ -> true
+      | none   -> false
+
+let {pub} of : bytes -> reply / alloc, diverge, fail oom, state :=
+  | data when !(speaks_http data) ∨ slice.len data < 5 -> foreign
+  | data -> match body_of data with
+    | none      -> plain "(unfinished)"
+    | some body -> (
+      let status := status_of data;
+      let target := field "\nlocation:" body data;
+      match 299 < status ∧ status < 400 ∧ 0 < str.len target with
+        | true  -> plain "(redirect)"
+        | false -> of_body status body data
+    )
+
+let of_body : u32 -> u32 -> bytes -> reply / alloc, diverge, fail oom, state :=
+  | status body data -> (
+    let kind := kind_of body data;
+    match may_have_title kind with
+      | false -> plain (words_for status kind)
+      | true  -> match title.find_title body data with
+        | none      -> plain (words_for status kind)
+        | some name -> match label.of_html name with
+          | "" -> plain (words_for status html)
+          | t  -> titled t
+  )
+
+// 0 for a status that is no number.
+let status_of : bytes -> u32 :=
+  | data -> match u32.parse (as_text (part 9 12 data)) with
+    | ok n  -> n
+    | err _ -> 0
+
+// A short word for an answer without a title. The number stands there only if the
+// server did not agree.
+let words_for : u32 -> content -> string / alloc, fail oom :=
+  | 426    _    -> "(WebSocket)"
+  | status kind when 199 < status ∧ status < 300 -> "(${word kind})"
+  | status kind -> match kind with
+    | unnamed -> "(${status})"
+    | other   -> "(${status})"
+    | _       -> "(${status}, ${word kind})"
+
+let word : content -> str :=
+  | html    -> "no title"
+  | json    -> "JSON"
+  | words   -> "plain text"
+  | events  -> "event stream"
+  | image   -> "image"
+  | unnamed -> "no title"
+  | other   -> "no page"

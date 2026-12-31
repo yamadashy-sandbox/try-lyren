@@ -11,6 +11,7 @@ Tried on 30 December 2026 on Apple silicon with Lyren
 | [blueprint](blueprint/blueprint.lyr) | Counts the entities of a Factorio blueprint string | yes | yes | yes | 55 | 150 KB |
 | [dry-run](dry-run/dry_run.lyr) | One function under a handler that prints and one that renames | yes | yes | yes | 46 | 67 KB |
 | [split](split/split.lyr) | Groups lines into parts with a size proved to be within a limit | yes | yes | with a workaround | 82 | 67 KB |
+| [portusage](portusage/README.md) | What runs on each listening TCP port of this Mac, with a newer Lyren | yes | no | yes | 560 | 1,010 KB |
 
 A build takes 0.1 to 0.3 seconds. Code lines leave out comments and blank lines.
 

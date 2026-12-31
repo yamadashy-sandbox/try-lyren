@@ -1,0 +1,41 @@
+// The only file that starts programs. It starts lsof, with words that stand here and
+// not one from outside. lsof only reads.
+let env.core.(
+  effect.(fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  num.(u32),
+  result.(err, ok, result),
+  text.(string),
+)
+let env.std.host.(command, program, request, request_words, with_argument, with_variable)
+
+// The operation behind env.std.process.output, without async. That function gives an
+// empty text for lsof: it reads the output once the program has closed the descriptors
+// that it got, and lsof closes them when it starts and not when it ends.
+let run_command : u32 -> u32 -> ref string -> result (u32, string) u32 / process
+
+// The listening TCP ports, and with them the working directory of each process. One
+// start for both takes less time than one after the other. The language makes lsof
+// print a name in Japanese as it is and any other byte as an escape, so its output is
+// always a text.
+let files : () -> command / alloc, fail oom :=
+  | () ->
+    program "/usr/sbin/lsof"
+      |> with_argument "-w"
+      |> with_argument "-nP"
+      |> with_argument "-iTCP"
+      |> with_argument "-sTCP:LISTEN"
+      |> with_argument "-d"
+      |> with_argument "cwd"
+      |> with_argument "-Fpcftn"
+      |> with_variable "LC_ALL" "en_US.UTF-8"
+
+// What lsof says, or the number of an error of the system.
+let {pub} open_files : () -> result string u32 / alloc, fail oom, process :=
+  | () -> (
+    let asking := files ();
+    match run_command (request 2 asking) asking.parts (request_words asking) with
+      | ok (_, text) -> ok text
+      | err cause    -> err cause
+  )

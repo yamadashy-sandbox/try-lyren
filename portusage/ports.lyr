@@ -1,0 +1,72 @@
+// One record for each port, whatever the number of addresses and processes behind it.
+// Another fact about a port gets a field here.
+let env.core.(
+  bool.(bool, false, true),
+  effect.(fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  num.(u32),
+  option.(none, option, some),
+  text.(string),
+)
+let env.std.(cmp.(by, then, words), list, list.(cons, list, nil))
+let env.lsof.(family, socket, v4, v6)
+let env.ask.(four, loopback, six)
+
+let {pub} entry := (
+  port   : u32,
+  places : list place,
+  pids   : list u32,
+)
+
+let {pub} place := (
+  family : family,
+  host   : string,
+)
+
+// The records in the order of their ports.
+let {pub} grouped : list socket -> list entry / alloc, fail oom :=
+  | sockets -> sockets |> list.sort by_port |> list.fold gathered nil |> list.reverse
+
+let by_port :=
+  words
+    |> by (| (s : ref socket) -> s.port)
+    |> then (words |> by (| (s : ref socket) -> s.pid))
+
+let gathered : list entry -> socket -> list entry / alloc, fail oom :=
+  | (cons (e, rest)) s when e.port = s.port -> (
+    let pids := match list.any (is s.pid) (ref e.pids) with
+      | true  -> e.pids
+      | false -> cons (s.pid, e.pids);
+    let here := place (family := s.family, host := s.host);
+    cons (entry (port := e.port, places := cons (here, e.places), pids := pids), rest)
+  )
+  | rest s -> (
+    let here := place (family := s.family, host := s.host);
+    let new  := entry (port := s.port, places := cons (here, nil), pids := cons (s.pid, nil));
+    cons (new, rest)
+  )
+
+let is : u32 -> ref u32 -> bool :=
+  | wanted n when wanted = n -> true
+  | _ _                      -> false
+
+// The address of this computer at which the port can be asked, or none if it listens
+// only at one that other computers use. IPv4 goes first.
+let {pub} way : ref entry -> option loopback :=
+  | e -> match (list.any reached_by_four (ref e.places), list.any reached_by_six (ref e.places)) with
+    | (true, _) -> some four
+    | (_, true) -> some six
+    | _         -> none
+
+let reached_by_four : ref place -> bool :=
+  | p -> match (p.family, string.view p.host) with
+    | (v4, "*")         -> true
+    | (v4, "127.0.0.1") -> true
+    | _                 -> false
+
+let reached_by_six : ref place -> bool :=
+  | p -> match (p.family, string.view p.host) with
+    | (v6, "*")     -> true
+    | (v6, "[::1]") -> true
+    | _             -> false

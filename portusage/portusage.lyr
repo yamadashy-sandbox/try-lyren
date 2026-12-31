@@ -1,0 +1,113 @@
+// portusage shows what runs on each listening TCP port of this Mac.
+let env.core.(
+  bool.(false, true),
+  effect.(diverge, fail, state),
+  failure.(oom),
+  mem.(alloc, ref),
+  num.(u32),
+  option.(none, option, some),
+  result.(err, ok),
+  task.(async, future, join),
+  text.(str, string),
+)
+let env.std.(
+  host.(argument, exit, failure, print, success, warn),
+  list, list.(cons, list, nil), text,
+)
+let env.(ask, label, lsof, ports, ports.(entry), project, run, table, table.(row))
+
+let help := "portusage shows what runs on each listening TCP port of this Mac.\n\nPORT     the port\nPROJECT  the project from which the process was started, or (process)\nPAGE     the title of the page at the port, (what came back) or - if it is not HTTP\n"
+
+// The row names all that the program may do. fs.write is not there.
+let main :
+  () -> exit / alloc, async, diverge, fail oom, fs.read, io, net, process, state :=
+  | () -> match argument 0 with
+    | none          -> table_of_ports ()
+    | some "--help" -> printed "${help}"
+    | some _        -> (
+      warn "usage: portusage [--help]";
+      failure 2
+    )
+
+let table_of_ports :
+  () -> exit / alloc, async, diverge, fail oom, fs.read, io, net, process, state :=
+  | () -> match run.open_files () with
+    | err cause -> (
+      warn "portusage: lsof did not start, error ${cause}";
+      failure 1
+    )
+    | ok output -> match lsof.read (string.view output) with
+      | (nil, _)             -> printed "No TCP port is listening.\n"
+      | (sockets, processes) -> (
+        let entries := ports.grouped sockets;
+        let pages   := pages_of 0 (list.size (ref entries)) (ref entries);
+        printed (table.shown (ref (rows (ref processes) (ref entries) pages)))
+      )
+
+let printed : string -> exit / io :=
+  | text -> match print text with
+    | ok _  -> success
+    | err _ -> failure 1
+
+// Ask all ports at the same time. Each has its own limit, so the slowest one decides.
+// Halves keep the calls shallow: one task within another for each port fills the stack
+// from some 50 ports on.
+let pages_of :
+  u32 -> u32 -> ref (list entry) ->
+    list string / alloc, async, diverge, fail oom, net, state :=
+  | from stop entries when from + 1 < stop -> (
+    let middle := from + ((stop - from) >> 1);
+    let first  := future (pages_of from middle entries);
+    let later  := future (pages_of middle stop entries);
+    let (left, right) := (join (first, later)).await;
+    list.append right left
+  )
+  | from _ entries -> page_at from entries
+
+let page_at :
+  u32 -> ref (list entry) -> list string / alloc, async, diverge, fail oom, net, state :=
+  | _ nil            -> nil
+  | 0 (cons (e, _))  -> cons (page_of e, nil)
+  | n (cons (_, es)) -> page_at (n - 1) es
+
+let page_of : ref entry -> string / alloc, async, diverge, fail oom, net, state :=
+  | e -> match ports.way e with
+    | none     -> "(other address)"
+    | some way -> ask.page way e.port
+
+let rows :
+  ref (list lsof.process) -> ref (list entry) -> list string ->
+    list row / alloc, diverge, fail oom, fs.read, state :=
+  | processes (cons (e, rest)) (cons (page, pages)) -> (
+    let one := row (
+      port    := "${e.port}",
+      project := owners processes "" (ref e.pids),
+      page    := page,
+    );
+    cons (one, rows processes rest pages)
+  )
+  | _ _ _ -> nil
+
+// The projects of all processes at a port, each once.
+let owners :
+  ref (list lsof.process) -> string -> ref (list u32) ->
+    string / alloc, diverge, fail oom, fs.read, state :=
+  | _ so_far nil -> so_far
+  | processes so_far (cons (pid, rest)) -> (
+    let name := owner pid processes;
+    let more := match (string.view so_far, text.has (string.view name) (string.view so_far)) with
+      | ("", _)   -> name
+      | (_, true) -> so_far
+      | _         -> "${so_far}, ${name}";
+    owners processes more rest
+  )
+
+let owner :
+  u32 -> ref (list lsof.process) -> string / alloc, diverge, fail oom, fs.read, state :=
+  | _ nil -> "(unknown)"
+  | pid (cons (p, _)) when p.pid = pid -> (
+    match project.of (string.view p.folder) with
+      | some name -> label.clean (string.view name)
+      | none      -> "(${label.clean (string.view p.name)})"
+  )
+  | pid (cons (_, rest)) -> owner pid rest
