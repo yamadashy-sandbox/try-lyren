@@ -11,8 +11,10 @@ Tried on 30 December 2026 on Apple silicon with Lyren
 | [blueprint](blueprint/blueprint.lyr) | Counts the entities of a Factorio blueprint string | yes | yes | yes | 55 | 150 KB |
 | [dry-run](dry-run/dry_run.lyr) | One function under a handler that prints and one that renames | yes | yes | yes | 46 | 67 KB |
 | [split](split/split.lyr) | Groups lines into parts with a size proved to be within a limit | yes | yes | with a workaround | 82 | 67 KB |
-| [portusage](portusage/README.md) | What runs on each listening TCP port of this Mac, with a newer Lyren | yes | no | yes | 2,736 | 1,825 KB |
 | [workspaces](workspaces/workspaces.lyr) | Lists git worktrees and says which hold nothing unsaved | yes | no | yes | 942 | 1.7 MB |
+
+portusage, which shows what runs on each listening TCP port of a Mac, has moved to
+https://github.com/yamadashy/portusage.
 
 A build takes 0.1 to 0.5 seconds. Code lines leave out comments and blank lines.
 
@@ -168,3 +170,27 @@ left every file and time as it was.
 - A single clause that opens a refined product passes `check` but is N38 in a native
   build ([native_pattern.lyr](split/trials/native_pattern.lyr)). A `let` that opens it
   [builds](split/trials/native_let.lyr).
+
+## What did not work in Lyren
+
+Found while writing [portusage](https://github.com/yamadashy/portusage) with Lyren `43bdbd16`:
+
+- `process.output` gives an empty text and status 0 for `lsof`. It reads the output
+  when the program has closed the descriptors that it was given, and `lsof` closes them
+  at its start. The operation `run_command` without `async` waits for the end. No other
+  task runs meanwhile, so `ps` starts first.
+- `race` over a task that fills a vec is N31 if the arena is local. One arena for the
+  whole program is accepted.
+- A `join` within a `join` for each port fills the call stack from some 50 ports on.
+  Halves work, tried with 240.
+- A native build refuses `list.at` for a list of records (N38) and a pattern that takes a
+  list out of a record.
+- A record of one more field than the 19 of `port` makes the native build stop with "Out of
+  fuel after 75 billion steps", though the whole program is small enough. So the mark and
+  whether a port belongs to an app share a field.
+- `list.sort` of a record with 19 fields makes the native build stop with "Out of fuel after
+  75 billion steps". Sorting before the record is made works.
+- One program may have 720,896 bytes of generated code (N39), and this one is near that. A
+  function that takes a function is generated once for each one it gets.
+- An `option` of a pair of references does not compile (N38).
+- There is no TLS and no way to ask for the width of the terminal or whether there is one.
