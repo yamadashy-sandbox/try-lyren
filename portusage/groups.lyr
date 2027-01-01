@@ -475,7 +475,7 @@ let apps_of : bool -> u32 -> ref (list row) -> string / alloc, diverge, fail oom
       let start := (true, paint.line (text := "    ", at := 4));
       let pages := list.look (with_app colors columns rows true) start rows;
       let (_, line) := list.look (with_app colors columns rows false) pages rows;
-      "${paint.on colors faint "apps"}\n${paint.ended line}\n"
+      "${paint.on colors faint "Mac and apps (not your projects)"}\n${paint.ended line}\n"
     )
 
 let with_app :

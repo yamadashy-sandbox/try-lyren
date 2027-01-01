@@ -217,6 +217,7 @@ def wide(line):
 
 
 SEQUENCE = re.compile(r"\x1b\[(?:0|1|2|32|33|34|35|4;32)m|\x1b\]8;;(?:http://localhost:\d+/)?\x1b\\")
+APPS = "Mac and apps (not your projects)"
 AGE = re.compile(r" *\b\d+s\b")
 
 
@@ -373,7 +374,7 @@ def main(program):
         fold = lambda ports: f"    worker.py  worker {', '.join(map(str, sorted(ports)))}"
         check("a line for each mark", got, [*[f"    {port}  worker  worker.py  by Codex" for port in sorted(by_codex)],
                                             *[line for _, line in sorted([(min(by_claude), fold(by_claude) + "  by Claude"), (min(by_hand), fold(by_hand))])]])
-        check("no mark at the apps", re.findall("by (?:Claude|Codex)$", "\n".join(blocks.get("apps", [])), re.M), [])
+        check("no mark at the apps", re.findall("by (?:Claude|Codex)$", "\n".join(blocks[APPS]), re.M), [])
 
         text = open(kept).read()
         check("only the user can read it", [oct(os.stat(path).st_mode & 0o777) for path in (kept, os.path.dirname(kept))], ["0o600", "0o700"])
@@ -398,6 +399,7 @@ def main(program):
         same = AGE.sub("", output)
         check("the same in a terminal", AGE.sub("", SEQUENCE.sub("", shown[2])) == same, True)
         check("plain", [("\x1b" in text, AGE.sub("", text) == same) for text in shown[4:6]], [(False, True)] * 2)
+        check("the title of the other programs", [output.splitlines().count(APPS), shown[2].count(f"\n\x1b[2m{APPS}\x1b[0m\n")], [1, 1])
         check("an empty NO_COLOR", "\x1b" in shown[6], True)
         check("link", f"\x1b]8;;http://localhost:{vite[1]}/\x1b\\\x1b[4;32mGarden plan\x1b[0m\x1b]8;;\x1b\\" in shown[2], True)
         check("links lead to pages", {int(port) for port in re.findall(r"localhost:(\d+)/", shown[2])} & set(mine) == {port for port in rows if rows[port][1] == "●" and port in mine}, True)

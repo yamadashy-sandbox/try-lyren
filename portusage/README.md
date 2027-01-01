@@ -13,7 +13,7 @@ shop/fix-cart                                              18m
 shop                                                        3d
     worker.ts  mail 4710  print 4711  stock 4712 LAN   by Codex
 
-apps
+Mac and apps (not your projects)
     Music Box ●8090 LAN, 8091   notes 6001
 
 ● opens in a browser    LAN open to other devices    by Claude/Codex started by that agent
@@ -36,7 +36,8 @@ $ portusage 3001
 
 - **Groups.** A title is `repository/worktree`, or the repository alone for a main checkout,
   from the working directory. The project with the newest process comes first. What has
-  neither a project nor a runtime such as node or python is one of the `apps`.
+  neither a project nor a runtime such as node or python stands at the end, under
+  `Mac and apps (not your projects)`.
 - **●** opens in a browser: the answer was 200 with HTML, or a redirect. One to the same
   port is followed, three times at most, and gives the title. In a terminal the name is a
   link.
@@ -47,8 +48,8 @@ $ portusage 3001
 - **by Claude** or **by Codex** stands at a server if Claude Code or Codex is among the parents of
   its process, the nearest one if there are two. The names of the programs tell that, not
   their environment. Without a mark nothing is known: somebody has started the server by
-  hand, or the program that did has ended, so that the parents stop at launchd. The apps have
-  none.
+  hand, or the program that did has ended, so that the parents stop at launchd. What
+  stands under `Mac and apps (not your projects)` has none.
 - **The age** is that of the process. It stands in the title if all rows have the same.
 - **LAN.** The port accepts connections from outside. That does not say that a firewall lets
   them through, and a port without it can still be passed on by a proxy or a VPN.
