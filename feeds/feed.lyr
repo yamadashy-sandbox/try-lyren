@@ -1,0 +1,184 @@
+// A feed as its readers see it, whichever of the three formats it is written in.
+let env.core.(
+  effect.(attempt, fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  option.(none, option, some),
+  result.(err, ok, result),
+  text.(str, string),
+)
+let env.moment
+let env.std.(
+  encoding.xml,
+  encoding.xml.(data, element, node),
+  list,
+  list.(cons, list, nil),
+  option, time,
+)
+
+let {pub} feed := (
+  format  : format,
+  title   : option string,
+  link    : option string,
+  entries : list entry,
+)
+
+let {pub} format := (
+  | rss
+  | rdf
+  | atom
+)
+
+// An element that is missing or empty gives none.
+let {pub} entry := (
+  title      : option string,
+  link       : option string,
+  id         : option string,
+  date       : date,
+  creator    : option string,
+  summary    : option string,
+  content    : option string,
+  categories : list string,
+)
+
+// A date that nobody can read keeps its text.
+let {pub} date := (
+  | undated
+  | on     time.instant
+  | unread string
+)
+
+// The text that stands for an entry in a list: the description of RSS or the content of
+// Atom, as HTML.
+let {pub} body : ref format -> ref entry -> option str :=
+  | atom it -> viewed it.content
+  | _ it    -> viewed it.summary
+
+let viewed : ref (option string) -> option str :=
+  | none       -> none
+  | some words -> some (string.view words)
+
+let {pub} refusal := (
+  | broken  xml.problem
+  | unknown string
+  | no_channel
+)
+
+let {pub} read : str -> result feed refusal / alloc, fail oom :=
+  | source -> match with (attempt xml.problem) (xml.parse source) with
+    | err why -> err (broken why)
+    | ok root -> opened root
+
+// RSS 2.0 has its items inside of the channel, and RSS 1.0 has them beside it.
+let opened : ref node -> result feed refusal / alloc, fail oom :=
+  | root -> match (name_of root, xml.child "channel" root) with
+    | ("feed", _)               -> ok (atom_feed root)
+    | ("rss",     some channel) -> ok (channeled rss channel channel)
+    | ("rdf:RDF", some channel) -> ok (channeled rdf channel root)
+    | ("rss",     none)         -> err no_channel
+    | ("rdf:RDF", none)         -> err no_channel
+    | (other, _)                -> err (unknown "${other}")
+
+let name_of : ref node -> str :=
+  | data _               -> ""
+  | element (name, _, _) -> string.view name
+
+let atom_feed : ref node -> feed / alloc, fail oom :=
+  | root ->
+    feed (
+      format  := atom,
+      title   := told "title" root,
+      link    := page_of root,
+      entries := xml.inside "entry" with_entry nil root |> list.reverse,
+    )
+
+let channeled : format -> ref node -> ref node -> feed / alloc, fail oom :=
+  | kind channel around ->
+    feed (
+      format  := kind,
+      title   := told "title" channel,
+      link    := told "link"  channel,
+      entries := xml.inside "item" with_item nil around |> list.reverse,
+    )
+
+let atom_entry : ref node -> entry / alloc, fail oom :=
+  | it ->
+    entry (
+      title      := told "title" it,
+      link       := page_of it,
+      id         := told "id" it,
+      date       := dated (either "published" "updated" it),
+      creator    := author_of it,
+      summary    := told "summary" it,
+      content    := told "content" it,
+      categories := xml.inside "category" term nil it |> list.reverse,
+    )
+
+let item : ref node -> entry / alloc, fail oom :=
+  | it ->
+    entry (
+      title      := either "title" "dc:title" it,
+      link       := told "link" it,
+      id         := told "guid" it,
+      date       := dated (either "pubDate" "dc:date" it),
+      creator    := either "dc:creator" "author" it,
+      summary    := told "description"     it,
+      content    := told "content:encoded" it,
+      categories := xml.inside "category" label nil it |> list.reverse,
+    )
+
+let with_entry : list entry -> ref node -> list entry / alloc, fail oom :=
+  | done it -> cons (atom_entry it, done)
+
+let with_item : list entry -> ref node -> list entry / alloc, fail oom :=
+  | done it -> cons (item it, done)
+
+let term : list string -> ref node -> list string / alloc, fail oom :=
+  | done it -> match xml.attribute "term" it with
+    | some word -> cons (word, done)
+    | none      -> done
+
+let label : list string -> ref node -> list string / alloc, fail oom :=
+  | done it -> match filled it with
+    | some word -> cons (word, done)
+    | none      -> done
+
+let author_of : ref node -> option string / alloc, fail oom :=
+  | it -> match xml.child "author" it with
+    | some person -> told "name" person
+    | none        -> none
+
+let either : str -> str -> ref node -> option string / alloc, fail oom :=
+  | name other it -> match told name it with
+    | some words -> some words
+    | none       -> told other it
+
+let told : str -> ref node -> option string / alloc, fail oom :=
+  | name it -> match xml.child name it with
+    | some found -> filled found
+    | none       -> none
+
+let filled : ref node -> option string / alloc, fail oom :=
+  | it -> match xml.text_of it with
+    | words when string.view words = "" -> none
+    | words -> some words
+
+// An entry may link to its comments or its source too. The page itself has the relation
+// alternate, which is also meant where no relation is given.
+let page_of : ref node -> option string / alloc, fail oom :=
+  | it -> xml.inside "link" page none it
+
+let page : option string -> ref node -> option string / alloc, fail oom :=
+  | (some found) _ -> some found
+  | none it -> match xml.attribute "rel" it with
+    | none -> xml.attribute "href" it
+    | some rel when string.view rel = "alternate" -> xml.attribute "href" it
+    | some _ -> none
+
+let dated : option string -> date / alloc, fail oom :=
+  | none -> undated
+  | some written -> match moment.read (string.view written) with
+    | some it -> on it
+    | none    -> unread written
+
+let env.module := env.feed

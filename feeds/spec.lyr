@@ -1,0 +1,129 @@
+// Small feeds of our own in each format, and the dates that feeds write.
+let env.core.(
+  effect.(attempt, diverge, fail, state),
+  failure.(oom),
+  mem.(alloc, arena, mut, ref),
+  option.(none, option, some),
+  result.(err, ok),
+  text.(str, string),
+)
+let env.feed
+let env.feed.(broken, date, entry, format, no_channel, on, undated, unknown, unread)
+let env.moment
+let env.plain
+let env.std.(encoding.xml, list, regex, testing.(expect, it, suite), text, time)
+
+let main :=
+  | () -> with suite
+    with it "reads RSS 2.0, with its items inside of the channel"
+      expect (read rss_feed) """
+        Tea|https://example.org/
+        Ice & lemon|https://example.org/1|1|2026-04-19T16:00:39Z|Ann|<p>Cold</p>|cold,sour
+        -|-|-|unread: soon|-|-|
+        """
+    with it "reads RSS 1.0, with its items beside the channel"
+      expect (read rdf_feed) """
+        Tea|https://example.org/
+        Milk|https://example.org/2|-|2026-04-20T00:00:00Z|Bo|White|
+        """
+    with it "reads Atom, and takes the link to the page itself"
+      expect (read atom_feed) """
+        Tea|https://example.org/
+        Mint|https://example.org/3|urn:3|2026-04-20T01:02:03Z|Cy|<b>Green</b>|herb
+        Sage|-|-|2026-04-21T00:00:00Z|-|-|
+        """
+    with it "takes the words out of HTML"
+      expect (
+        words_of "<p>One &amp; two</p><p>three<br>four &#x29;</p>"
+      ) "One & two\nthree\nfour )"
+      expect (words_of "a &lt;b&gt; &nbsp;c") "a <b> &nbsp;c"
+    with it "says why a text is no feed"
+      expect (
+        read "<rss><channel></rss>"
+      ) "the end of another element than the one that is open at 14"
+      expect (read "<rss/>")  "no channel"
+      expect (read "<html/>") "html"
+    with it "reads the dates of RSS"
+      expect (moment_of "Mon, 20 Apr 2026 01:00:39 GMT")   "2026-04-20T01:00:39Z"
+      expect (moment_of "Mon, 20 Apr 2026 01:00:39 +0900") "2026-04-19T16:00:39Z"
+      expect (moment_of " 20 Apr 2026 01:00 -0330\n")      "2026-04-20T04:30:00Z"
+      expect (moment_of "20 Apr 26 01:00:39 EDT")  "2026-04-20T05:00:39Z"
+      expect (moment_of "29 Feb 2024 00:00:00 UT") "2024-02-29T00:00:00Z"
+    with it "refuses a date that does not exist or lacks a part"
+      expect (moment_of "29 Feb 2026 00:00:00 GMT")   "-"
+      expect (moment_of "20 Apr 2026 24:00:00 GMT")   "-"
+      expect (moment_of "20 Apr 2026 01:00:39")       "-"
+      expect (moment_of "20 Apr 2026 01:00:39 +0960") "-"
+      expect (moment_of "") "-"
+
+let rss_feed := """
+  <rss version="2.0"><channel><title>Tea</title><link>https://example.org/</link>
+  <item><title>Ice &amp; lemon</title><link>https://example.org/1</link><guid>1</guid>
+  <pubDate>Mon, 20 Apr 2026 01:00:39 +0900</pubDate><dc:creator>Ann</dc:creator>
+  <description><![CDATA[<p>Cold</p>]]></description>
+  <category>cold</category><category/><category>sour</category></item>
+  <item><title></title><pubDate>soon</pubDate></item>
+  </channel></rss>
+  """
+
+let rdf_feed := """
+  <rdf:RDF><channel><title>Tea</title><link>https://example.org/</link></channel>
+  <item><title>Milk</title><link>https://example.org/2</link><dc:creator>Bo</dc:creator>
+  <dc:date>2026-04-20T09:00:00+09:00</dc:date><description>White</description></item>
+  </rdf:RDF>
+  """
+
+let atom_feed := """
+  <feed><title>Tea</title><link rel="self" href="https://example.org/feed"/>
+  <link href="https://example.org/"/>
+  <entry><title>Mint</title><link rel="replies" href="https://example.org/3/talk"/>
+  <link rel="alternate" href="https://example.org/3"/><id>urn:3</id>
+  <updated>2026-04-22T00:00:00Z</updated><published>2026-04-20T01:02:03Z</published>
+  <author><name>Cy</name></author><content type="html">&lt;b&gt;Green&lt;/b&gt;</content>
+  <category term="herb"/></entry>
+  <entry><title>Sage</title><updated>2026-04-21T00:00:00Z</updated></entry>
+  </feed>
+  """
+
+// A line for the feed and one for each entry, with the fields between bars.
+let read : str -> string / alloc, fail oom :=
+  | source -> match feed.read source with
+    | err (broken  why)  -> "${xml.explain why.what} at ${why.at}"
+    | err (unknown name) -> name
+    | err no_channel     -> "no channel"
+    | ok it ->
+      list.look (with_entry it.format) "${shown it.title}|${shown it.link}" it.entries
+
+let with_entry : ref format -> string -> ref entry -> string / alloc, fail oom :=
+  | kind done it -> (
+    let words := match feed.body kind it with
+      | some html -> "${html}"
+      | none      -> "-";
+    let front := "${shown it.title}|${shown it.link}|${shown it.id}|${day it.date}";
+    "${done}\n${front}|${shown it.creator}|${words}|${text.join "," it.categories}"
+  )
+
+let shown : ref (option string) -> string / alloc, fail oom :=
+  | some words -> "${words}"
+  | none       -> "-"
+
+let day : ref date -> string / alloc, fail oom :=
+  | undated        -> "-"
+  | on it          -> time.show it
+  | unread written -> "unread: ${written}"
+
+let words_of : str -> string / alloc, diverge, fail oom, state :=
+  | html -> (
+    let room := arena 4294967295;
+    match with (attempt regex.problem) (plain.rules_in room) with
+      | err why -> regex.message why
+      | ok read -> (
+        let known := mut read;
+        plain.of_html html known
+      )
+  )
+
+let moment_of : str -> string / alloc, fail oom :=
+  | written -> match moment.read written with
+    | some it -> time.show it
+    | none    -> "-"

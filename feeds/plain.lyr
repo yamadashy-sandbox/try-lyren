@@ -1,0 +1,100 @@
+// The words of a text in HTML. Tags go away, and the end of a block becomes a line break.
+// Only the five references of XML and those by number are known here, since the standard
+// library has no table of the other names. An unknown one stays as it is written.
+let env.core.(
+  effect.(diverge, fail, state),
+  failure.(oom),
+  mem.(alloc, mut, provider),
+  num.(u32, u64),
+  option.(none, option, some),
+  result.(err, ok, result),
+  text.(str, string),
+)
+let env.std.(
+  num, option, parse, regex,
+  regex.(hit, regex),
+  text, text.builder,
+  text.builder.(builder),
+)
+
+// The expressions are read once for all entries, and the two pages keep their storage from
+// one text to the next.
+let {pub} rules := (
+  blocks     : regex,
+  tags       : regex,
+  references : regex,
+  edges      : regex,
+  front      : builder,
+  back       : builder,
+)
+
+let {pub} rules_in :
+  provider -> rules / alloc, fail oom, fail regex.problem, state, diverge :=
+  | room -> (
+    let names := "h|br|p|ul|ol|li|blockquote|section|table|tr|div";
+    let blank :=
+      "[\\s\\x0b\\x{a0}\\x{1680}\\x{2000}-\\x{200a}\\x{2028}\\x{2029}\\x{202f}\\x{205f}\\x{3000}\\x{feff}]+";
+    let block := "([^\\n])</?(?:${names})(?s:.)*?>([^\\n])";
+    let edge  := "\\A${blank}|${blank}\\z";
+    rules (
+      blocks     := regex.parse_in room (string.view block),
+      tags       := regex.parse_in room "<(?s:.)*?>",
+      references :=
+        regex.parse_in room "&(?:amp|lt|gt|quot|apos|#[0-9]+|#[xX][0-9a-fA-F]+);",
+      edges := regex.parse_in room (string.view edge),
+      front := builder.empty_in room,
+      back  := builder.empty_in room,
+    )
+  )
+
+// Each step reads one page and writes the other.
+let {pub} of_html : str -> mut rules -> string / alloc, diverge, fail oom, state :=
+  | source known -> (
+    builder.clear known.front;
+    regex.replace "$1\n$2" source known.blocks known.front;
+    builder.clear known.back;
+    regex.replace "" (builder.view known.front) known.tags known.back;
+    builder.clear known.front;
+    let words := builder.view known.back;
+    let end   := regex.fold (resolved words known.front) 0 words known.references;
+    builder.add (rest end words) known.front;
+    builder.clear known.back;
+    regex.replace "" (builder.view known.front) known.edges known.back;
+    builder.text known.back
+  )
+
+// Adds what stands between the last reference and this one, and then its character.
+let resolved : str -> mut builder -> u32 -> hit -> u32 / alloc, fail oom, state :=
+  | words page from found -> (
+    builder.add (regex.part (hit (from := from, to := found.from)) words) page;
+    character (regex.part found words) page;
+    found.to
+  )
+
+let rest : u32 -> str -> str :=
+  | from words -> regex.part (hit (from := from, to := str.len words)) words
+
+let character : str -> mut builder -> () / alloc, fail oom, state :=
+  | "&amp;" page  -> builder.add "&"  page
+  | "&lt;" page   -> builder.add "<"  page
+  | "&gt;" page   -> builder.add ">"  page
+  | "&quot;" page -> builder.add "\"" page
+  | "&apos;" page -> builder.add "'"  page
+  | written page  -> builder.add_char (code_of written) page
+
+// A number that is too large has no character, and the builder puts its mark for that.
+let code_of : str -> u32 :=
+  | written -> match text.drop_start "&#" written with
+    | none -> 65533
+    | some digits ->
+      match number_of (text.drop_end ";" digits |> option.or_value digits) with
+        | ok n when n < 1114112 -> u32 n
+        | _                     -> 1114112
+
+let number_of : str -> result u64 parse.problem :=
+  | digits -> match (text.drop_start "x" digits, text.drop_start "X" digits) with
+    | (some hex, _) -> parse.based num.hexadecimal 1114112 hex
+    | (_, some hex) -> parse.based num.hexadecimal 1114112 hex
+    | _             -> parse.natural 1114112 digits
+
+let env.module := env.plain

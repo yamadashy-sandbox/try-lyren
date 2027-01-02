@@ -1,0 +1,85 @@
+// feeds FILE... reads saved feeds in RSS 2.0, RSS 1.0 and Atom, and prints a line of JSON
+// for each feed and for each of its entries. A feed that cannot be read gets a line too,
+// and the program goes on with the next one.
+let env.core.(
+  effect.(attempt, diverge, fail, log, state),
+  failure.(oom),
+  mem.(alloc, arena, mut, ref),
+  num.(u32),
+  option.(none, some),
+  result.(err, ok),
+  text.(str, string),
+)
+let env.feed
+let env.feed.(broken, entry, format, no_channel, refusal, unknown)
+let env.plain
+let env.plain.(rules)
+let env.record
+let env.std.(
+  encoding.xml, fs, fs.path,
+  host.(arguments, exit, failure, reason, success, warn),
+  io.(println),
+  list,
+  list.(nil),
+  regex,
+)
+
+let main :=
+  | () -> match arguments () with
+    | nil   -> (
+      warn "usage: feeds FILE...";
+      failure 2
+    )
+    | files -> (
+      let room := arena 4294967295;
+      match with (attempt regex.problem) (plain.rules_in room) with
+        | err why -> (
+          warn (regex.message why);
+          failure 2
+        )
+        | ok read -> (
+          let known := mut read;
+          match list.look (tried known) 0 files with
+            | 0 -> success
+            | _ -> failure 1
+        )
+    )
+
+// How many files were refused so far.
+let tried :
+  mut rules -> u32 -> ref string ->
+    u32 / alloc, diverge, fail oom, fs.read, log, state :=
+  | known refused file -> (
+    let name := path.name (string.view file);
+    match fs.read_to_string file with
+      | err cause -> refuse refused name (reason cause)
+      | ok source -> match feed.read (string.view source) with
+        | err why -> refuse refused name (told why)
+        | ok it   -> (
+          println (record.of_feed name it);
+          let _ := list.look (shown known name it.format) 0 it.entries;
+          refused
+        )
+  )
+
+let refuse : u32 -> str -> string -> u32 / alloc, fail oom, log :=
+  | refused name why -> (
+    println (record.of_refusal name why);
+    refused + 1
+  )
+
+let shown :
+  mut rules -> str -> ref format -> u32 -> ref entry ->
+    u32 / alloc, diverge, fail oom, log, state :=
+  | known name kind n it -> (
+    let words := match feed.body kind it with
+      | none      -> none
+      | some html -> some (plain.of_html html known);
+    println (record.of_entry name n it words);
+    n + 1
+  )
+
+let told : refusal -> string / alloc, fail oom :=
+  | broken why   -> "${xml.explain why.what}, at byte ${why.at}"
+  | unknown name -> "the element ${name} starts no feed"
+  | no_channel   -> "there is no channel"

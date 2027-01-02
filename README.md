@@ -12,6 +12,10 @@ Tried on 30 December 2026 on Apple silicon with Lyren
 | [dry-run](dry-run/dry_run.lyr) | One function under a handler that prints and one that renames | yes | yes | yes | 46 | 67 KB |
 | [split](split/split.lyr) | Groups lines into parts with a size proved to be within a limit | yes | yes | with a workaround | 82 | 67 KB |
 | [workspaces](workspaces/workspaces.lyr) | Lists git worktrees and says which hold nothing unsaved | yes | no | yes | 942 | 1.7 MB |
+| [feeds](feeds/README.md) | Reads saved RSS and Atom feeds and prints them as lines of JSON | yes | no | yes | 476 | 216 KB |
+
+feeds was tried on 2 January 2027 with Lyren
+`7772ccae687c2ac429075c647cc3abd5bded472fede5463d2f3bf1492924eded`.
 
 portusage, which shows what runs on each listening TCP port of a Mac, has moved to
 https://github.com/yamadashy/portusage.

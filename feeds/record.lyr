@@ -1,0 +1,75 @@
+// One line of JSON for a feed and one for each entry, so that other programs can compare
+// them. A field without a value is null.
+let env.core.(
+  effect.(fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  num.(i64, u32),
+  option.(none, option, some),
+  text.(str, string),
+)
+let env.feed.(atom, date, entry, feed, format, on, rdf, rss, undated, unread)
+let env.std.(
+  encoding.json,
+  encoding.json.(items, json, members, null, put, text, whole),
+  list,
+  list.(cons, list, nil),
+  time,
+)
+
+let {pub} of_feed : str -> ref feed -> string / alloc, fail oom :=
+  | file it ->
+    nil
+      |> put "file" (text "${file}")
+      |> put "format" (text (name_of it.format))
+      |> put "title" (maybe it.title)
+      |> put "link" (maybe it.link)
+      |> put "entries" (whole (i64 (list.size it.entries)))
+      |> line
+
+let {pub} of_entry :
+  str -> u32 -> ref entry -> option string -> string / alloc, fail oom :=
+  | file n it plain ->
+    nil
+      |> put "file" (text "${file}")
+      |> put "entry" (whole (i64 n))
+      |> put "title" (maybe it.title)
+      |> put "link" (maybe it.link)
+      |> put "id" (maybe it.id)
+      |> put "date" (moment it.date)
+      |> put "creator" (maybe it.creator)
+      |> put "summary" (maybe it.summary)
+      |> put "content" (maybe it.content)
+      |> put "plain" (maybe plain)
+      |> put "categories" (items (list.look word nil it.categories |> list.reverse))
+      |> line
+
+let {pub} of_refusal : str -> string -> string / alloc, fail oom :=
+  | file why ->
+    nil
+      |> put "file" (text "${file}")
+      |> put "error" (text why)
+      |> line
+
+let line : list (string, json) -> string / alloc, fail oom :=
+  | fields -> json.encode (members fields)
+
+let name_of : ref format -> string / alloc, fail oom :=
+  | rss  -> "rss"
+  | rdf  -> "rdf"
+  | atom -> "atom"
+
+let maybe : ref (option string) -> json / alloc, fail oom :=
+  | none       -> null
+  | some words -> text "${words}"
+
+let word : list json -> ref string -> list json / alloc, fail oom :=
+  | done one -> cons (text "${one}", done)
+
+// A date that nobody can read says so, since null would hide it.
+let moment : ref date -> json / alloc, fail oom :=
+  | undated        -> null
+  | on it          -> text (time.show it)
+  | unread written -> text "unread: ${written}"
+
+let env.module := env.record

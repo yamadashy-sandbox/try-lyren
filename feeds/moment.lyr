@@ -1,0 +1,125 @@
+// The time in a feed. Atom writes it as RFC 3339, which the standard library reads. RSS
+// writes it as RFC 822 with four digits for the year, as in Mon, 20 Apr 2026 01:00:39
+// +0900, and that is read here.
+let env.core.(
+  arith.(div, mod),
+  effect.(fail),
+  failure.(oom),
+  mem.(alloc, ref),
+  num.(i64, u32),
+  option.(none, option, some),
+  result.(err, ok),
+  text.(str, string),
+)
+let env.std.(list.(cons, list, nil), parse, text, time, time.calendar)
+
+let {pub} read : str -> option time.instant / alloc, fail oom :=
+  | written -> (
+    let trimmed := text.trim written;
+    match time.read trimmed with
+      | ok it -> some it
+      | err _ -> mailed (backwards trimmed)
+  )
+
+// The words of a text, the last one first.
+let backwards : str -> list string / alloc, fail oom :=
+  | written ->
+    text.words (
+      | (found : list string) (word : str) -> cons ("${word}", found)
+    ) nil written
+
+// The day of the week may be missing. A wrong one changes nothing, as in most readers.
+let mailed : ref (list string) -> option time.instant :=
+  | cons (zone, cons (hour, cons (year, cons (month, cons (day, rest))))) ->
+    match rest with
+      | nil           -> dated (date_of day month year) hour zone
+      | cons (_, nil) -> dated (date_of day month year) hour zone
+      | _             -> none
+  | _                                                                     -> none
+
+let dated : option calendar.date -> ref string -> ref string -> option time.instant :=
+  | none _ _ -> none
+  | (some day) hour zone ->
+    match (passed (string.view hour), ahead (string.view zone)) with
+      | (some so_far, some offset) -> match time.at so_far day with
+        | some wall -> time.instant_at offset wall
+        | none      -> none
+      | _                          -> none
+
+// The time since midnight. Seconds may be missing.
+let passed : str -> option time.duration :=
+  | written -> match text.cut ":" written with
+    | none -> none
+    | some (hour, later) -> match text.cut ":" later with
+      | none -> clock_of hour later  "00"
+      | some (minute, second) -> clock_of hour minute second
+
+let clock_of : str -> str -> str -> option time.duration :=
+  | hour minute second -> match (pair hour, pair minute, pair second) with
+    | (some h, some m, some s) -> time.clock h m s
+    | _                        -> none
+
+let pair : str -> option u32 :=
+  | digits -> match parse.natural 99 digits with
+    | ok n when n < 100 ∧ str.len digits = 2 -> some (u32 n)
+    | _                                      -> none
+
+let date_of : ref string -> ref string -> ref string -> option calendar.date :=
+  | day month year ->
+    match (
+      parse.natural 31 (string.view day),
+      month_of (string.view month),
+      year_of (string.view year),
+    ) with
+      | (ok d, some m, some y) when d < 32 -> calendar.on y m (u32 d)
+      | _                                  -> none
+
+let month_of : str -> option u32 :=
+  | "Jan" -> some 1
+  | "Feb" -> some 2
+  | "Mar" -> some 3
+  | "Apr" -> some 4
+  | "May" -> some 5
+  | "Jun" -> some 6
+  | "Jul" -> some 7
+  | "Aug" -> some 8
+  | "Sep" -> some 9
+  | "Oct" -> some 10
+  | "Nov" -> some 11
+  | "Dec" -> some 12
+  | _     -> none
+
+// RFC 2822 says what two digits of an old program mean.
+let year_of : str -> option i64 :=
+  | digits -> match (str.len digits, parse.natural 9999 digits) with
+    | (4, ok n) when n < 10000 -> some (i64 n)
+    | (2, ok n) when n < 50    -> some (2000 + i64 n)
+    | (2, ok n) when n < 100   -> some (1900 + i64 n)
+    | _                        -> none
+
+// How far a clock in this zone is ahead of UTC.
+let ahead : str -> option time.duration :=
+  | "GMT" -> time.of time.hours 0
+  | "UT"  -> time.of time.hours 0
+  | "UTC" -> time.of time.hours 0
+  | "Z"   -> time.of time.hours 0
+  | "EST" -> time.of time.hours (-5)
+  | "EDT" -> time.of time.hours (-4)
+  | "CST" -> time.of time.hours (-6)
+  | "CDT" -> time.of time.hours (-5)
+  | "MST" -> time.of time.hours (-7)
+  | "MDT" -> time.of time.hours (-6)
+  | "PST" -> time.of time.hours (-8)
+  | "PDT" -> time.of time.hours (-7)
+  | zone  -> match (text.drop_start "+" zone, text.drop_start "-" zone) with
+    | (some digits, _) -> minutes 1 digits
+    | (_, some digits) -> minutes (-1) digits
+    | _                -> none
+
+let minutes : i64 -> str -> option time.duration :=
+  | sign digits -> match (str.len digits, parse.natural 9959 digits) with
+    | (4, ok n) when n < 9960 ∧ mod n 100 < 60 ->
+      time.of time.minutes (sign * i64 (div n 100 * 60 + mod n 100))
+    | _                                        -> none
+
+let env.module := env.moment
